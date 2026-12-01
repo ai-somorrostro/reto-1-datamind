@@ -1,137 +1,92 @@
-"""Utilidades compartidas y cortas para los scrappers de la planta."""
-
+"""Funciones comunes de los scrapers de la planta."""
+import json, logging, os, time
 from datetime import datetime
-import json
-import logging
-import os
 from pathlib import Path
-import time
 from urllib.parse import urldefrag, urljoin
 
+import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
-import requests
 
-DIR_SCRAPPER = Path(__file__).resolve().parent
-DIR_RAIZ = DIR_SCRAPPER.parent
-
-# Carga las variables del archivo .env sin subir la IP ni credenciales a GitHub.
-load_dotenv(DIR_RAIZ / ".env")
-BASE = (os.getenv("PLANTA_BASE_URL") or os.environ["BASE"]).strip().rstrip("/")
-TIMEOUT = int(os.getenv("SCRAPPER_TIMEOUT", "10"))
-REINTENTOS = int(os.getenv("SCRAPPER_REINTENTOS", "3"))
-
-
-def _resolver_dir(var_env: str, defecto: Path) -> Path:
+# Config desde .env (así no se suben IPs ni claves a GitHub)
+RAIZ = Path(__file__).resolve().parent.parent.parent
+load_dotenv(RAIZ / ".env")
+BASE = (os.getenv("PLANTA_BASE_URL") or os.getenv("BASE") or "").strip().rstrip("/")
+def ruta(var_env, defecto):
+    """Ruta del .env (relativa a la raíz del proyecto) o una por defecto."""
     valor = os.getenv(var_env, "").strip()
     if not valor:
         return defecto
-    ruta = Path(valor)
-    return ruta if ruta.is_absolute() else DIR_RAIZ / ruta
+    p = Path(valor)
+    return p if p.is_absolute() else RAIZ / p
+
+DIR_DATOS = ruta("SCRAPPER_OUTPUT_DIR", Path(__file__).parent / "datos")
+DIR_LOGS = ruta("SCRAPPER_LOG_DIR", Path(__file__).parent / "logs")
 
 
-DIR_DATOS = _resolver_dir("SCRAPPER_OUTPUT_DIR", DIR_SCRAPPER / "datos")
-DIR_LOGS = _resolver_dir("SCRAPPER_LOG_DIR", DIR_SCRAPPER / "logs")
-
-
-def configurar_logger(nombre: str) -> logging.Logger:
-    """Crea un logger a consola y a archivo diario para Logstash."""
+def configurar_logger(nombre):
+    """Log diario con formato fijo (Logstash lo leerá con grok)."""
     DIR_LOGS.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger(f"scrapper.{nombre}")
-    logger.setLevel(logging.INFO)
-    if logger.handlers:
-        return logger
-
-    formato = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
-    hoy = datetime.now().strftime("%Y-%m-%d")
-
-    archivo = logging.FileHandler(DIR_LOGS / f"{nombre}_{hoy}.log", encoding="utf-8")
-    archivo.setFormatter(formato)
-    consola = logging.StreamHandler()
-    consola.setFormatter(formato)
-
-    logger.addHandler(archivo)
-    logger.addHandler(consola)
-    return logger
+    log = logging.getLogger(f"scrapper.{nombre}")
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+        hoy = datetime.now().strftime("%Y-%m-%d")
+        for h in (logging.FileHandler(DIR_LOGS / f"{nombre}_{hoy}.log", encoding="utf-8"),
+                  logging.StreamHandler()):
+            h.setFormatter(fmt)
+            log.addHandler(h)
+    return log
 
 
-def descargar(url: str, logger: logging.Logger) -> str | None:
-    """Pide la página con reintentos, registrando estado HTTP, tiempo y errores."""
-    for intento in range(1, REINTENTOS + 1):
+def descargar(url, log, headers=None):
+    """Descarga una página (3 intentos) y apunta estado y tiempo en el log."""
+    for intento in range(1, 4):
         inicio = time.perf_counter()
         try:
-            r = requests.get(url, timeout=TIMEOUT)
-            ms = round((time.perf_counter() - inicio) * 1000, 2)
+            r = requests.get(url, headers=headers, timeout=10)
             r.raise_for_status()
-            r.encoding = r.encoding or "utf-8"
-            logger.info("url=%s status=%s elapsed_ms=%s ok=true", url, r.status_code, ms)
+            if "charset" not in r.headers.get("Content-Type", "").lower():
+                r.encoding = "utf-8"          # evita tildes rotas
+            ms = round((time.perf_counter() - inicio) * 1000)
+            log.info("url=%s status=%s elapsed_ms=%s ok=true", url, r.status_code, ms)
             return r.text
         except requests.RequestException as e:
-            ms = round((time.perf_counter() - inicio) * 1000, 2)
-            status = e.response.status_code if getattr(e, "response", None) is not None else "none"
-            logger.error(
-                "url=%s status=%s elapsed_ms=%s intento=%s/%s ok=false error=%s",
-                url,
-                status,
-                ms,
-                intento,
-                REINTENTOS,
-                e,
-            )
+            log.error("url=%s intento=%s/3 ok=false error=%s", url, intento, e)
             time.sleep(2)
     return None
 
 
-def limpiar(url: str, html: str) -> dict:
-    """Del HTML saca título, revisión, aviso de modo rápido, enlaces y texto limpio."""
+def limpiar(url, html):
+    """Saca título, texto limpio y enlaces de una página."""
     soup = BeautifulSoup(html, "html.parser")
-
-    # La revisión cambia cuando cambia el contenido: sirve para detectar cambios.
-    meta = soup.find("meta", attrs={"name": "revision"})
-
-    # Los enlaces los guardamos ANTES de borrar el menú, para poder seguirlos.
-    enlaces = {
-        urldefrag(urljoin(url, a["href"]))[0]
-        for a in soup.find_all("a", href=True)
-    }
-
-    # Quitamos lo que no es contenido (scripts, estilos, menú).
+    meta = soup.find("meta", attrs={"name": "revision"})   # cambia si la web cambia
+    enlaces = sorted({urldefrag(urljoin(url, a["href"]))[0]
+                      for a in soup.find_all("a", href=True)})  # antes de borrar <nav>
     for t in soup(["script", "style", "nav"]):
-        t.decompose()
-
-    texto = soup.get_text(" ", strip=True)
-    texto_min = texto.lower()
-
+        t.decompose()                                       # fuera código y menús
+    texto = soup.get_text("\n", strip=True)                 # "\n" conserva los párrafos
     return {
         "url": url,
         "titulo": soup.title.get_text(strip=True) if soup.title else "",
         "revision": meta.get("content") if meta else None,
-        "modo_rapido": "modo rápido" in texto_min or "modo rapido" in texto_min,
-        "texto": texto,
-        "enlaces": sorted(enlaces),
+        "modo_rapido": "modo rápido" in texto.lower() or "modo rapido" in texto.lower(),
+        "contenido": texto,
+        "enlaces": enlaces,
     }
 
 
-def rascar(
-    seccion: str,
-    nombre_archivo: str | None = None,
-    ignorar_modo_rapido: bool = False,
-) -> None:
-    """Recorre una sección entera (manual, documentos o partes) y guarda el JSON."""
-    nombre = nombre_archivo or seccion
-    logger = configurar_logger(nombre)
+def rascar(seccion, ignorar_modo_rapido=False):
+    """Recorre una sección (/manual, /documentos, /partes) y guarda lo nuevo."""
+    if not BASE:
+        raise ValueError("Falta PLANTA_BASE_URL en el .env")
+    log = configurar_logger(seccion)
     DIR_DATOS.mkdir(parents=True, exist_ok=True)
-    fichero = DIR_DATOS / f"{nombre}.json"
+    fichero = DIR_DATOS / f"{seccion}.json"
+    guardado = json.loads(fichero.read_text(encoding="utf-8")) if fichero.exists() else {}
 
-    guardado: dict = {}
-    if fichero.exists():
-        with fichero.open(encoding="utf-8") as f:
-            guardado = json.load(f)
-
-    url_raiz = f"{BASE}/{seccion.strip('/')}"
-    pendientes = [url_raiz]
-    vistas: set[str] = set()
-    hubo_cambios = False
+    raiz = f"{BASE}/{seccion.strip('/')}"
+    pendientes, vistas, nuevas, errores = [raiz], set(), 0, 0
 
     while pendientes:
         url = pendientes.pop()
@@ -139,30 +94,34 @@ def rascar(
             continue
         vistas.add(url)
 
-        html = descargar(url, logger)
-        time.sleep(1)  # Pausa corta para no saturar el servidor.
+        html = descargar(url, log)
+        time.sleep(1)                                       # pausa de cortesía
         if not html:
+            errores += 1
             continue
 
-        pagina = limpiar(url, html)
+        p = limpiar(url, html)
+        # solo seguimos enlaces de la misma sección
+        pendientes += [e for e in p["enlaces"] if e == raiz or e.startswith(raiz + "/")]
 
-        # Seguimos solo enlaces dentro de esta sección.
-        for enlace in pagina["enlaces"]:
-            if enlace == url_raiz or enlace.startswith(f"{url_raiz}/"):
-                pendientes.append(enlace)
-
-        if ignorar_modo_rapido and pagina["modo_rapido"]:
-            logger.warning("url=%s omitida por estar en modo rápido", url)
+        if ignorar_modo_rapido and p["modo_rapido"]:
+            log.warning("url=%s omitida (modo rápido)", url)
             continue
 
-        rev = pagina["revision"]
-        if rev is not None and url in guardado and guardado[url].get("revision") == rev:
+        # ¿Ha cambiado? Se compara por revision, o por contenido si no la tiene
+        ant = guardado.get(url)
+        clave = "revision" if p["revision"] is not None else "contenido"
+        if ant and ant.get(clave) == p[clave]:
             continue
 
-        guardado[url] = pagina
-        hubo_cambios = True
-        logger.info("Guardada: %s (revision=%s)", url, rev)
+        p["fuente"] = seccion
+        p["fecha_scrapeo"] = datetime.now().astimezone().isoformat()
+        guardado[url] = p
+        nuevas += 1
+        log.info("Guardada: %s", url)
 
-    if hubo_cambios:
-        with fichero.open("w", encoding="utf-8") as f:
-            json.dump(guardado, f, ensure_ascii=False, indent=2)
+    if nuevas:
+        fichero.write_text(json.dumps(guardado, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Línea resumen de la ejecución (alimentará el índice scraping-log)
+    log.info("resumen seccion=%s vistas=%s guardadas=%s errores=%s",
+             seccion, len(vistas), nuevas, errores)
