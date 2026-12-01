@@ -3,3 +3,6 @@
 vigilancia/
 .env
 .env
+
+.venv/
+*.log
