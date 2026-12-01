@@ -10,18 +10,45 @@ from bs4 import BeautifulSoup
 import comun
 
 BASE = "https://wiki.bambulab.com"
+SITEMAP = f"{BASE}/sitemap.xml"
 INDICE = f"{BASE}/es/hms/home"
 HEADERS = {"User-Agent": "DataBot-Scraper/1.0 (proyecto educativo)"}
-DIR_SALIDA = comun.resolver_dir("WIKI_BAMBU_OUTPUT_DIR", comun.DIR_DATOS / "wiki_bambu_detalle")
+DIR_SALIDA = comun.ruta("WIKI_BAMBU_OUTPUT_DIR", comun.DIR_DATOS / "wiki_bambu_detalle")
+
+
+def _locs(xml: str) -> list[str]:
+    """Extrae las URLs (<loc>) de un sitemap XML."""
+    soup = BeautifulSoup(xml, "html.parser")
+    return [loc.get_text(strip=True) for loc in soup.find_all("loc")]
 
 
 def urls_detalle(logger) -> list[str]:
-    """Paso 1: obtiene del índice todos los enlaces a páginas de códigos /hmscode/."""
+    """Paso 1: busca en sitemap.xml (o en el índice) las URLs de códigos HMS."""
+    locs: list[str] = []
+    xml = comun.descargar(SITEMAP, logger, headers=HEADERS)
+    if xml:
+        for u in _locs(xml):
+            # Si es un índice de sitemaps (.xml), descargamos cada sub-sitemap.
+            if u.endswith(".xml"):
+                sub = comun.descargar(u, logger, headers=HEADERS)
+                if sub:
+                    locs.extend(_locs(sub))
+            else:
+                locs.append(u)
+
+    hms = sorted({u for u in locs if "/hmscode" in u.lower()})
+    es = [u for u in hms if "/es/" in u]
+    if es:
+        return es
+    if hms:
+        return hms
+
+    # Respaldo: enlaces directos si aparecieran en el HTML estático del índice.
     html = comun.descargar(INDICE, logger, headers=HEADERS)
     if not html:
         return []
     soup = BeautifulSoup(html, "html.parser")
-    return sorted({urljoin(BASE, a["href"]) for a in soup.find_all("a", href=True) if "/hmscode/" in a["href"]})
+    return sorted({urljoin(BASE, a["href"]) for a in soup.find_all("a", href=True) if "hms" in a["href"].lower()})
 
 
 def extraer(url: str, logger) -> dict | None:
