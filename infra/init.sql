@@ -1,368 +1,116 @@
---
--- PostgreSQL database dump
---
+-- ==============================================================================
+-- ESQUEMA DE BASE DE DATOS: SMARTEK / NEUROFACTORY 4.0 (PostgreSQL 16)
+-- Proyecto: Reto 1 - DataMind (DataBot Solutions)
+-- Descripción: Modelo relacional para almacenar telemetría IoT en tiempo real,
+--              trazabilidad de producción, alarmas y agregaciones horarias/diarias.
+-- ==============================================================================
 
-\restrict ZmQsWRVFlmLGFqW5O21ULwg0UzH98w3xJyGfuUGUadNPWqATPgeh3g3krudZ1Ju
-
--- Dumped from database version 16.16
--- Dumped by pg_dump version 16.16
-
-SET statement_timeout = 0;
-SET lock_timeout = 0;
-SET idle_in_transaction_session_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
-SELECT pg_catalog.set_config('search_path', '', false);
-SET check_function_bodies = false;
-SET xmloption = content;
 SET client_min_messages = warning;
-SET row_security = off;
 
-SET default_tablespace = '';
+-- ==============================================================================
+-- 1. TABLAS MAESTRAS (Catálogo de planta y órdenes de fabricación)
+-- ==============================================================================
 
-SET default_table_access_method = heap;
-
---
--- Name: alarmas; Type: TABLE; Schema: public; Owner: smartek_admin
---
-
-CREATE TABLE public.alarmas (
-    alarma_id bigint NOT NULL,
-    maquina_id character varying(50),
-    process_id character varying(64),
-    codigo_hms character varying(50) NOT NULL,
-    severidad character varying(20),
-    descripcion text,
-    fecha_inicio timestamp with time zone NOT NULL,
-    fecha_resolucion timestamp with time zone
-);
-
-
-ALTER TABLE public.alarmas OWNER TO smartek_admin;
-
---
--- Name: alarmas_alarma_id_seq; Type: SEQUENCE; Schema: public; Owner: smartek_admin
---
-
-CREATE SEQUENCE public.alarmas_alarma_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
-ALTER SEQUENCE public.alarmas_alarma_id_seq OWNER TO smartek_admin;
-
---
--- Name: alarmas_alarma_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: smartek_admin
---
-
-ALTER SEQUENCE public.alarmas_alarma_id_seq OWNED BY public.alarmas.alarma_id;
-
-
---
--- Name: indicadores_resumen; Type: TABLE; Schema: public; Owner: smartek_admin
---
-
-CREATE TABLE public.indicadores_resumen (
-    resumen_id bigint NOT NULL,
-    maquina_id character varying(50),
-    granularidad character varying(10) NOT NULL,
-    ventana_inicio timestamp with time zone NOT NULL,
-    ventana_fin timestamp with time zone NOT NULL,
-    muestras_count integer NOT NULL,
-    temp_extrusor_media numeric(5,2),
-    temp_extrusor_max numeric(5,2),
-    consumo_kwh_total numeric(8,4),
-    tiempo_activa_seg integer DEFAULT 0,
-    tiempo_error_seg integer DEFAULT 0,
-    piezas_ok integer DEFAULT 0,
-    piezas_ko integer DEFAULT 0,
-    CONSTRAINT indicadores_resumen_granularidad_check CHECK (((granularidad)::text = ANY ((ARRAY['HORARIO'::character varying, 'DIARIO'::character varying])::text[])))
-);
-
-
-ALTER TABLE public.indicadores_resumen OWNER TO smartek_admin;
-
---
--- Name: indicadores_resumen_resumen_id_seq; Type: SEQUENCE; Schema: public; Owner: smartek_admin
---
-
-CREATE SEQUENCE public.indicadores_resumen_resumen_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
-ALTER SEQUENCE public.indicadores_resumen_resumen_id_seq OWNER TO smartek_admin;
-
---
--- Name: indicadores_resumen_resumen_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: smartek_admin
---
-
-ALTER SEQUENCE public.indicadores_resumen_resumen_id_seq OWNED BY public.indicadores_resumen.resumen_id;
-
-
---
--- Name: maquinas; Type: TABLE; Schema: public; Owner: smartek_admin
---
-
+-- Catálogo de equipos físicos de la fábrica (Impresoras Bambu, robots MiR, brazo Dobot)
 CREATE TABLE public.maquinas (
-    maquina_id character varying(50) NOT NULL,
-    tipo character varying(30) NOT NULL,
-    ubicacion character varying(50),
-    activa boolean DEFAULT true
+    maquina_id character varying(50) PRIMARY KEY, -- Identificador único de máquina (ej. 'BAMBU-01', 'MIR-01')
+    tipo character varying(30) NOT NULL,          -- Categoría del equipo ('IMPRESORA_3D', 'AGV', 'BRAZO_ROBOTICO')
+    ubicacion character varying(50),              -- Zona o celda de trabajo dentro de la planta
+    activa boolean DEFAULT true                   -- Estado operativo de alta en el sistema
 );
 
-
-ALTER TABLE public.maquinas OWNER TO smartek_admin;
-
---
--- Name: pedidos; Type: TABLE; Schema: public; Owner: smartek_admin
---
-
+-- Registro de órdenes de fabricación / lotes solicitados en la planta
 CREATE TABLE public.pedidos (
-    process_id character varying(64) NOT NULL,
-    modelo_pieza character varying(100),
-    cantidad_objetivo integer,
-    estado character varying(20),
-    fecha_inicio timestamp with time zone,
-    fecha_fin timestamp with time zone
+    process_id character varying(64) PRIMARY KEY, -- Identificador único del lote/proceso enviado por MQTT
+    modelo_pieza character varying(100),          -- Referencia o nombre de la pieza a fabricar
+    cantidad_objetivo integer,                    -- Número total de unidades solicitadas en el pedido
+    estado character varying(20),                 -- Estado del lote ('PENDIENTE', 'EN_CURSO', 'COMPLETADO', 'CANCELADO')
+    fecha_inicio timestamp with time zone,        -- Marca temporal de arranque del pedido
+    fecha_fin timestamp with time zone            -- Marca temporal de finalización del pedido
 );
 
 
-ALTER TABLE public.pedidos OWNER TO smartek_admin;
+-- ==============================================================================
+-- 2. TABLAS TRANSACCIONALES Y DE INGESTA EN TIEMPO REAL (Desde Kafka)
+-- ==============================================================================
 
---
--- Name: produccion_piezas; Type: TABLE; Schema: public; Owner: smartek_admin
---
-
-CREATE TABLE public.produccion_piezas (
-    pieza_id bigint NOT NULL,
-    process_id character varying(64),
-    maquina_id character varying(50),
-    resultado character varying(10) NOT NULL,
-    motivo_defecto character varying(100),
-    "timestamp" timestamp with time zone NOT NULL,
-    CONSTRAINT produccion_piezas_resultado_check CHECK (((resultado)::text = ANY ((ARRAY['OK'::character varying, 'KO'::character varying])::text[])))
-);
-
-
-ALTER TABLE public.produccion_piezas OWNER TO smartek_admin;
-
---
--- Name: produccion_piezas_pieza_id_seq; Type: SEQUENCE; Schema: public; Owner: smartek_admin
---
-
-CREATE SEQUENCE public.produccion_piezas_pieza_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
-ALTER SEQUENCE public.produccion_piezas_pieza_id_seq OWNER TO smartek_admin;
-
---
--- Name: produccion_piezas_pieza_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: smartek_admin
---
-
-ALTER SEQUENCE public.produccion_piezas_pieza_id_seq OWNED BY public.produccion_piezas.pieza_id;
-
-
---
--- Name: telemetria_cruda; Type: TABLE; Schema: public; Owner: smartek_admin
---
-
+-- Lecturas de sensores enviadas cada segundo por las máquinas vía MQTT -> Kafka.
+-- Nota: Sujeta a política de retención de 48h tras ser procesada por Prefect.
 CREATE TABLE public.telemetria_cruda (
-    id bigint NOT NULL,
-    maquina_id character varying(50),
-    "timestamp" timestamp with time zone NOT NULL,
-    estado_maquina character varying(20),
-    temperatura_extrusor numeric(5,2),
-    temperatura_cama numeric(5,2),
-    consumo_watts numeric(7,2),
-    velocidad_porcentaje integer,
-    procesado_resumen boolean DEFAULT false
+    id bigserial PRIMARY KEY,                                   -- Clave primaria autoincremental de 64 bits (soporta millones de lecturas)
+    maquina_id character varying(50) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE,
+    "timestamp" timestamp with time zone NOT NULL,              -- Instante exacto de captura del sensor (con zona horaria)
+    estado_maquina character varying(20),                       -- Estado instantáneo ('IDLE', 'PRINTING', 'RUNNING', 'ERROR')
+    temperatura_extrusor numeric(5,2),                          -- Temperatura de boquilla en °C (hasta 999.99 °C)
+    temperatura_cama numeric(5,2),                              -- Temperatura de cama caliente en °C
+    consumo_watts numeric(7,2),                                 -- Potencia eléctrica instantánea consumida en Vatios (W)
+    velocidad_porcentaje integer,                               -- Factor de velocidad de operación (%)
+    procesado_resumen boolean DEFAULT false                     -- Flag de control: FALSE = pendiente de agregar por Prefect; TRUE = ya resumido
+);
+
+-- Registro unitario de control de calidad por cada pieza terminada
+CREATE TABLE public.produccion_piezas (
+    pieza_id bigserial PRIMARY KEY,                             -- Identificador único de pieza fabricada
+    process_id character varying(64) REFERENCES public.pedidos(process_id) ON DELETE SET NULL, -- Si se borra el pedido, se conserva el historial de la pieza
+    maquina_id character varying(50) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE,
+    resultado character varying(10) NOT NULL,                   -- Veredicto de calidad ('OK' o 'KO')
+    motivo_defecto character varying(100),                      -- Causa del fallo en caso de pieza 'KO' (ej. 'WARPING', 'SPAGHETTI')
+    "timestamp" timestamp with time zone NOT NULL,              -- Momento en que finalizó la inspección de la pieza
+    
+    -- Garantiza integridad de dominio: solo admite valores 'OK' o 'KO'
+    CONSTRAINT produccion_piezas_resultado_check CHECK (resultado IN ('OK', 'KO'))
+);
+
+-- Histórico de fallos, paradas e incidencias técnicas reportadas por los equipos
+CREATE TABLE public.alarmas (
+    alarma_id bigserial PRIMARY KEY,                            -- Identificador único del evento de alarma
+    maquina_id character varying(50) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE,
+    process_id character varying(64) REFERENCES public.pedidos(process_id) ON DELETE SET NULL,
+    codigo_hms character varying(50) NOT NULL,                  -- Código de error estándar (ej. códigos HMS de Bambu Lab)
+    severidad character varying(20),                            -- Nivel de criticidad ('INFO', 'WARNING', 'CRITICAL')
+    descripcion text,                                           -- Mensaje detallado de la incidencia
+    fecha_inicio timestamp with time zone NOT NULL,             -- Momento en que saltó la alarma
+    fecha_resolucion timestamp with time zone                   -- Momento en que se subsanó (NULL si sigue activa)
 );
 
 
-ALTER TABLE public.telemetria_cruda OWNER TO smartek_admin;
+-- ==============================================================================
+-- 3. TABLA ANALÍTICA / AGREGADA (Alimentada por Prefect + Polars)
+-- ==============================================================================
 
---
--- Name: telemetria_cruda_id_seq; Type: SEQUENCE; Schema: public; Owner: smartek_admin
---
+-- Métricas consolidadas por ventanas de tiempo (horarias y diarias) para analítica rápida
+CREATE TABLE public.indicadores_resumen (
+    resumen_id bigserial PRIMARY KEY,                           -- Identificador único del registro agregado
+    maquina_id character varying(50) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE,
+    granularidad character varying(10) NOT NULL,                -- Tipo de ventana temporal ('HORARIO' o 'DIARIO')
+    ventana_inicio timestamp with time zone NOT NULL,           -- Inicio del bloque temporal (ej. 10:00:00)
+    ventana_fin timestamp with time zone NOT NULL,              -- Fin del bloque temporal (ej. 11:00:00)
+    muestras_count integer NOT NULL,                            -- Total de lecturas crudas agregadas en esta ventana
+    temp_extrusor_media numeric(5,2),                           -- Temperatura media del extrusor en el periodo (°C)
+    temp_extrusor_max numeric(5,2),                             -- Pico máximo de temperatura alcanzado (°C)
+    consumo_kwh_total numeric(8,4),                             -- Energía total consumida convertida a kilovatios-hora (kWh)
+    tiempo_activa_seg integer DEFAULT 0,                        -- Segundos totales que la máquina estuvo produciendo
+    tiempo_error_seg integer DEFAULT 0,                         -- Segundos totales que la máquina estuvo parada por error
+    piezas_ok integer DEFAULT 0,                                -- Total de piezas válidas fabricadas en la ventana
+    piezas_ko integer DEFAULT 0,                                -- Total de piezas defectuosas fabricadas en la ventana
 
-CREATE SEQUENCE public.telemetria_cruda_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
-ALTER SEQUENCE public.telemetria_cruda_id_seq OWNER TO smartek_admin;
-
---
--- Name: telemetria_cruda_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: smartek_admin
---
-
-ALTER SEQUENCE public.telemetria_cruda_id_seq OWNED BY public.telemetria_cruda.id;
-
-
---
--- Name: alarmas alarma_id; Type: DEFAULT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.alarmas ALTER COLUMN alarma_id SET DEFAULT nextval('public.alarmas_alarma_id_seq'::regclass);
-
-
---
--- Name: indicadores_resumen resumen_id; Type: DEFAULT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.indicadores_resumen ALTER COLUMN resumen_id SET DEFAULT nextval('public.indicadores_resumen_resumen_id_seq'::regclass);
+    -- Solo permite granularidades 'HORARIO' o 'DIARIO'
+    CONSTRAINT indicadores_resumen_granularidad_check CHECK (granularidad IN ('HORARIO', 'DIARIO')),
+    
+    -- Evita duplicados: solo puede existir un resumen por máquina, granularidad y ventana de inicio
+    -- Permite hacer operaciones idempotentes (ON CONFLICT DO UPDATE) desde Prefect
+    CONSTRAINT indicadores_resumen_unico_ventana UNIQUE (maquina_id, granularidad, ventana_inicio)
+);
 
 
---
--- Name: produccion_piezas pieza_id; Type: DEFAULT; Schema: public; Owner: smartek_admin
---
+-- ==============================================================================
+-- 4. ÍNDICES DE RENDIMIENTO (Optimización de consultas batch y dashboards)
+-- ==============================================================================
 
-ALTER TABLE ONLY public.produccion_piezas ALTER COLUMN pieza_id SET DEFAULT nextval('public.produccion_piezas_pieza_id_seq'::regclass);
-
-
---
--- Name: telemetria_cruda id; Type: DEFAULT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.telemetria_cruda ALTER COLUMN id SET DEFAULT nextval('public.telemetria_cruda_id_seq'::regclass);
-
-
---
--- Name: alarmas alarmas_pkey; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.alarmas
-    ADD CONSTRAINT alarmas_pkey PRIMARY KEY (alarma_id);
-
-
---
--- Name: indicadores_resumen indicadores_resumen_maquina_id_granularidad_ventana_inicio_key; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.indicadores_resumen
-    ADD CONSTRAINT indicadores_resumen_maquina_id_granularidad_ventana_inicio_key UNIQUE (maquina_id, granularidad, ventana_inicio);
-
-
---
--- Name: indicadores_resumen indicadores_resumen_pkey; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.indicadores_resumen
-    ADD CONSTRAINT indicadores_resumen_pkey PRIMARY KEY (resumen_id);
-
-
---
--- Name: maquinas maquinas_pkey; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.maquinas
-    ADD CONSTRAINT maquinas_pkey PRIMARY KEY (maquina_id);
-
-
---
--- Name: pedidos pedidos_pkey; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.pedidos
-    ADD CONSTRAINT pedidos_pkey PRIMARY KEY (process_id);
-
-
---
--- Name: produccion_piezas produccion_piezas_pkey; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.produccion_piezas
-    ADD CONSTRAINT produccion_piezas_pkey PRIMARY KEY (pieza_id);
-
-
---
--- Name: telemetria_cruda telemetria_cruda_pkey; Type: CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.telemetria_cruda
-    ADD CONSTRAINT telemetria_cruda_pkey PRIMARY KEY (id);
-
-
---
--- Name: idx_indicadores_ventana; Type: INDEX; Schema: public; Owner: smartek_admin
---
-
-CREATE INDEX idx_indicadores_ventana ON public.indicadores_resumen USING btree (granularidad, ventana_inicio);
-
-
---
--- Name: idx_telemetria_ts; Type: INDEX; Schema: public; Owner: smartek_admin
---
-
+-- Acelera la extracción de filas pendientes (procesado_resumen = FALSE) y el borrado de retención (> 48h)
 CREATE INDEX idx_telemetria_ts ON public.telemetria_cruda USING btree ("timestamp", procesado_resumen);
 
-
---
--- Name: alarmas alarmas_maquina_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.alarmas
-    ADD CONSTRAINT alarmas_maquina_id_fkey FOREIGN KEY (maquina_id) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE;
-
-
---
--- Name: alarmas alarmas_process_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.alarmas
-    ADD CONSTRAINT alarmas_process_id_fkey FOREIGN KEY (process_id) REFERENCES public.pedidos(process_id) ON DELETE SET NULL;
-
-
---
--- Name: indicadores_resumen indicadores_resumen_maquina_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.indicadores_resumen
-    ADD CONSTRAINT indicadores_resumen_maquina_id_fkey FOREIGN KEY (maquina_id) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE;
-
-
---
--- Name: produccion_piezas produccion_piezas_maquina_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.produccion_piezas
-    ADD CONSTRAINT produccion_piezas_maquina_id_fkey FOREIGN KEY (maquina_id) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE;
-
-
---
--- Name: produccion_piezas produccion_piezas_process_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.produccion_piezas
-    ADD CONSTRAINT produccion_piezas_process_id_fkey FOREIGN KEY (process_id) REFERENCES public.pedidos(process_id) ON DELETE SET NULL;
-
-
---
--- Name: telemetria_cruda telemetria_cruda_maquina_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: smartek_admin
---
-
-ALTER TABLE ONLY public.telemetria_cruda
-    ADD CONSTRAINT telemetria_cruda_maquina_id_fkey FOREIGN KEY (maquina_id) REFERENCES public.maquinas(maquina_id) ON DELETE CASCADE;
-
-
---
--- PostgreSQL database dump complete
---
-
-\unrestrict ZmQsWRVFlmLGFqW5O21ULwg0UzH98w3xJyGfuUGUadNPWqATPgeh3g3krudZ1Ju
-
+-- Acelera las consultas analíticas filtradas por tipo de resumen (HORARIO/DIARIO) y rango de fechas
+CREATE INDEX idx_indicadores_ventana ON public.indicadores_resumen USING btree (granularidad, ventana_inicio);

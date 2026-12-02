@@ -1,3 +1,12 @@
+# ==============================================================================
+# CONSUMIDOR EN TIEMPO REAL: KAFKA -> POLARS -> POSTGRESQL (kafka_to_postgres.py)
+# Proyecto: Reto 1 - DataMind (Smartek / NeuroFactory 4.0)
+# Descripción: Lee mensajes de los topics de Kafka en micro-lotes (cada 50 msgs
+#              o 5 segundos), normaliza tipos con Polars, garantiza integridad
+#              referencial (upserts en maquinas y pedidos) e inserta en lote
+#              en PostgreSQL 16.
+# ==============================================================================
+
 import os
 import json
 import time
@@ -8,9 +17,12 @@ from psycopg2.extras import execute_values
 from confluent_kafka import Consumer
 from dotenv import load_dotenv
 
+# Cargar credenciales y configuración desde infra/.env
 load_dotenv(os.path.expanduser("~/reto-1-datamind/infra/.env"))
 
+
 def get_db_conn():
+    """Abre y devuelve una nueva conexión contra la base de datos PostgreSQL."""
     return psycopg2.connect(
         host="localhost",
         port=5432,
@@ -19,14 +31,23 @@ def get_db_conn():
         password=os.getenv("POSTGRES_PASSWORD", "Smartek1")
     )
 
+
+# --- CONFIGURACIÓN DEL CONSUMIDOR KAFKA ---
 consumer = Consumer({
     "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-    "group.id": "smartek-postgres-consumer",
-    "auto.offset.reset": "latest"
+    "group.id": "smartek-postgres-consumer",  # Grupo de consumo para guardar el offset leído
+    "auto.offset.reset": "latest"             # Si no hay offset previo, empieza desde los mensajes nuevos
 })
+
+# Suscripción a los tres canales principales de datos en Kafka
 consumer.subscribe(["smartek.telemetria", "smartek.produccion", "smartek.alarmas"])
 
+
 def asegurar_maquina(cur, maquina_id, tipo="desconocido"):
+    """
+    Garantiza que la máquina exista en la tabla maestra 'maquinas' antes de insertar
+    telemetría o alarmas (evita errores de clave foránea / Foreign Key).
+    """
     if not maquina_id:
         return
     cur.execute("""
@@ -35,7 +56,12 @@ def asegurar_maquina(cur, maquina_id, tipo="desconocido"):
         ON CONFLICT (maquina_id) DO NOTHING;
     """, (maquina_id, tipo))
 
+
 def asegurar_pedido(cur, process_id, modelo=None, cantidad=None, estado="EN_CURSO", ts=None):
+    """
+    Inserta un pedido nuevo o actualiza su estado/datos si ya existía (Operación UPSERT).
+    COALESCE mantiene los valores previos si el nuevo mensaje trae campos nulos.
+    """
     if not process_id:
         return
     cur.execute("""
@@ -47,7 +73,12 @@ def asegurar_pedido(cur, process_id, modelo=None, cantidad=None, estado="EN_CURS
             cantidad_objetivo = COALESCE(EXCLUDED.cantidad_objetivo, pedidos.cantidad_objetivo);
     """, (process_id, str(modelo) if modelo is not None else None, cantidad, estado, ts))
 
+
 def procesar_lote(mensajes):
+    """
+    Procesa un micro-lote de mensajes de Kafka dentro de una única transacción SQL.
+    Si ocurre cualquier fallo, hace rollback completo para no dejar datos a medias.
+    """
     if not mensajes:
         return
 
@@ -62,17 +93,21 @@ def procesar_lote(mensajes):
             if not isinstance(data, dict):
                 continue
 
+            # Usamos el timestamp del mensaje o la hora UTC actual como respaldo
             ts = data.get("timestamp") or datetime.now(timezone.utc).isoformat()
 
-            # --- 1. TELEMETRÍA Y ESTADOS ---
+            # ==================================================================
+            # 1. TELEMETRÍA Y ESTADOS (smartek.telemetria)
+            # ==================================================================
             if topic_kafka == "smartek.telemetria":
-                # Caso A: Impresoras Bambu y Dobot (factory/<id>/telemetry o /status)
+                # Caso A: Impresoras Bambu y brazo Dobot (rutas factory/<id>/...)
                 if mqtt_topic.startswith("factory/"):
                     maq_id = data.get("deviceId")
                     tipo = data.get("deviceType", "maquina")
                     payload = data.get("payload", {}) if isinstance(data.get("payload"), dict) else {}
                     asegurar_maquina(cur, maq_id, tipo)
 
+                    # Métricas continuas de sensores (temperaturas, vatios, progreso)
                     if mqtt_topic.endswith("/telemetry"):
                         filas_telemetria.append({
                             "maquina_id": maq_id,
@@ -83,6 +118,7 @@ def procesar_lote(mensajes):
                             "consumo_watts": payload.get("power_w"),
                             "velocidad_porcentaje": payload.get("progress")
                         })
+                    # Cambios discretos de estado operativo
                     elif mqtt_topic.endswith("/status"):
                         filas_telemetria.append({
                             "maquina_id": maq_id,
@@ -94,12 +130,19 @@ def procesar_lote(mensajes):
                             "velocidad_porcentaje": None
                         })
 
-                # Caso B: Robots móviles MiR (vda5050/v3/MiR/<id>/state)
+                # Caso B: Robots móviles autónomos MiR (estándar VDA5050)
                 elif mqtt_topic.startswith("vda5050/v3/MiR/") and mqtt_topic.endswith("/state"):
                     maq_id = data.get("serialNumber")
                     asegurar_maquina(cur, maq_id, "mir")
-                    estado = "ERROR" if data.get("errors") else ("PAUSED" if data.get("paused") else ("MOVING" if data.get("driving") else "IDLE"))
+
+                    # Traducción de banderas booleanas VDA5050 a un estado unificado
+                    estado = (
+                        "ERROR" if data.get("errors")
+                        else ("PAUSED" if data.get("paused")
+                        else ("MOVING" if data.get("driving") else "IDLE"))
+                    )
                     bateria = data.get("powerSupply", {}).get("stateOfCharge")
+
                     filas_telemetria.append({
                         "maquina_id": maq_id,
                         "timestamp": ts,
@@ -110,8 +153,11 @@ def procesar_lote(mensajes):
                         "velocidad_porcentaje": int(bateria) if bateria is not None else None
                     })
 
-            # --- 2. PRODUCCIÓN (PEDIDOS Y PIEZAS OK/KO) ---
+            # ==================================================================
+            # 2. PRODUCCIÓN: PEDIDOS Y CONTROL DE CALIDAD OK/KO (smartek.produccion)
+            # ==================================================================
             elif topic_kafka == "smartek.produccion":
+                # Alta de un nuevo pedido en planta
                 if mqtt_topic == "factory/orders/new":
                     asegurar_pedido(
                         cur,
@@ -121,6 +167,7 @@ def procesar_lote(mensajes):
                         estado="ABIERTO",
                         ts=ts
                     )
+                # Instantánea periódica con la lista de pedidos abiertos
                 elif mqtt_topic == "factory/orders/open":
                     for ord_item in data.get("orders", []):
                         asegurar_pedido(
@@ -131,31 +178,39 @@ def procesar_lote(mensajes):
                             estado="ABIERTO",
                             ts=ts
                         )
+                # Resultado de inspección final de pieza fabricada (OK o KO)
                 elif mqtt_topic == "factory/events/quality-checked":
                     payload = data.get("payload", {})
                     proc_id = payload.get("processId")
-                    # El processId empieza por el ID de la máquina (ej. "bambu-04-1796118640423")
+
+                    # El processId contiene el ID de la máquina al inicio (ej. "bambu-04-1796118640423")
                     maq_id = "-".join(proc_id.split("-")[:2]) if proc_id and "-" in proc_id else "bambu-01"
                     asegurar_maquina(cur, maq_id, "bambu")
                     asegurar_pedido(cur, proc_id, estado="COMPLETADO", ts=ts)
 
                     resultado = payload.get("result", "OK")
+                    # Si la pieza es defectuosa (KO), guardamos las mediciones como motivo del defecto
                     mediciones = json.dumps(payload.get("measurements", {})) if resultado == "KO" else None
+
                     cur.execute("""
                         INSERT INTO produccion_piezas (process_id, maquina_id, resultado, motivo_defecto, timestamp)
                         VALUES (%s, %s, %s, %s, %s);
                     """, (proc_id, maq_id, resultado, mediciones, ts))
 
-            # --- 3. ALARMAS E INCIDENCIAS ---
+            # ==================================================================
+            # 3. ALARMAS E INCIDENCIAS TÉCNICAS (smartek.alarmas)
+            # ==================================================================
             elif topic_kafka == "smartek.alarmas":
                 maq_id = data.get("deviceId") or data.get("serialNumber") or "planta"
                 asegurar_maquina(cur, maq_id, data.get("deviceType", "sistema"))
+
                 payload = data.get("payload", {}) if isinstance(data.get("payload"), dict) else {}
                 hms_list = payload.get("hms", [])
                 proc_id = payload.get("processId")
                 if proc_id:
                     asegurar_pedido(cur, proc_id, ts=ts)
 
+                # Códigos de fallo HMS (Health Management System) de Bambu Lab
                 if hms_list:
                     for hms in hms_list:
                         codigo = str(hms.get("code", hms)) if isinstance(hms, dict) else str(hms)
@@ -163,16 +218,21 @@ def procesar_lote(mensajes):
                             INSERT INTO alarmas (maquina_id, process_id, codigo_hms, severidad, descripcion, fecha_inicio)
                             VALUES (%s, %s, %s, %s, %s, %s);
                         """, (maq_id, proc_id, codigo, "ERROR", json.dumps(hms), ts))
+                # Errores generales de comandos o dispositivos
                 elif payload.get("error"):
                     cur.execute("""
                         INSERT INTO alarmas (maquina_id, process_id, codigo_hms, severidad, descripcion, fecha_inicio)
                         VALUES (%s, %s, %s, %s, %s, %s);
                     """, (maq_id, proc_id, "ERR_CMD", "WARNING", str(payload.get("error")), ts))
 
-        # --- LIMPIEZA CON POLARS E INSERCIÓN EN LOTE DE TELEMETRÍA ---
+        # ======================================================================
+        # 4. LIMPIEZA CON POLARS E INSERCIÓN MASIVA EN TELEMETRIA_CRUDA
+        # ======================================================================
         if filas_telemetria:
             df = pl.DataFrame(filas_telemetria)
-            # Normalización de tipos con Polars antes de insertar
+
+            # Casteo seguro de tipos (strict=False convierte valores corruptos en null sin romper)
+            # y normalización de estado_maquina a mayúsculas
             df = df.with_columns([
                 pl.col("maquina_id").cast(pl.Utf8),
                 pl.col("estado_maquina").cast(pl.Utf8).str.to_uppercase(),
@@ -195,12 +255,14 @@ def procesar_lote(mensajes):
                 for r in df.to_dicts()
             ]
 
+            # execute_values realiza un único INSERT multi-fila de alto rendimiento
             execute_values(cur, """
                 INSERT INTO telemetria_cruda
                 (maquina_id, timestamp, estado_maquina, temperatura_extrusor, temperatura_cama, consumo_watts, velocidad_porcentaje)
                 VALUES %s;
             """, registros)
 
+        # Confirmamos toda la transacción en base de datos
         conn.commit()
         print(f"[OK] Lote guardado en PostgreSQL ({len(mensajes)} msgs | {len(filas_telemetria)} telemetría)")
 
@@ -211,12 +273,15 @@ def procesar_lote(mensajes):
         cur.close()
         conn.close()
 
+
+# --- BUCLE PRINCIPAL DE CONSUMO POR MICRO-LOTES ---
 print("Iniciando consumidor Kafka -> Polars -> PostgreSQL...")
 lote = []
 ultimo_envio = time.time()
 
 try:
     while True:
+        # Espera hasta 0.5 segundos por un mensaje nuevo sin bloquear la CPU
         msg = consumer.poll(0.5)
         if msg is not None and not msg.error():
             try:
@@ -225,7 +290,7 @@ try:
             except Exception:
                 pass
 
-        # Volcamos a Postgres cada 50 mensajes o cada 5 segundos
+        # Volcamos a PostgreSQL al acumular 50 mensajes o tras pasar 5 segundos (flush por tiempo)
         if len(lote) >= 50 or (lote and time.time() - ultimo_envio >= 5):
             procesar_lote(lote)
             lote = []
@@ -234,5 +299,6 @@ try:
 except KeyboardInterrupt:
     print("\nDeteniendo consumidor...")
 finally:
+    # Vacía los mensajes pendientes en memoria y cierra el consumidor limpiamente
     procesar_lote(lote)
     consumer.close()
