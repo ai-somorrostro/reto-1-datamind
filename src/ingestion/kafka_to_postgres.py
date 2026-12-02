@@ -18,7 +18,8 @@ from confluent_kafka import Consumer
 from dotenv import load_dotenv
 
 # Cargar credenciales y configuración desde infra/.env
-load_dotenv(os.path.expanduser("~/reto-1-datamind/infra/.env"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
 
 
 def get_db_conn():

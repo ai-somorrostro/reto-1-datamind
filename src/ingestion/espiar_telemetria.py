@@ -13,7 +13,8 @@ import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
 
 # Cargar credenciales y parámetros de conexión desde infra/.env
-load_dotenv(os.path.expanduser("~/reto-1-datamind/infra/.env"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
 
 # Conjunto (set) en memoria para recordar qué tipos de topic ya hemos mostrado
 # y evitar imprimir mensajes repetidos del mismo tipo
