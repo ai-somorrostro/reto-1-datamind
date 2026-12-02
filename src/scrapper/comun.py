@@ -87,6 +87,7 @@ def rascar(seccion, ignorar_modo_rapido=False):
 
     raiz = f"{BASE}/{seccion.strip('/')}"
     pendientes, vistas, nuevas, errores = [raiz], set(), 0, 0
+    cambiadas = []                                          # URLs para el .ndjson
 
     while pendientes:
         url = pendientes.pop()
@@ -117,11 +118,30 @@ def rascar(seccion, ignorar_modo_rapido=False):
         p["fuente"] = seccion
         p["fecha_scrapeo"] = datetime.now().astimezone().isoformat()
         guardado[url] = p
+        cambiadas.append(url)
         nuevas += 1
         log.info("Guardada: %s", url)
 
     if nuevas:
         fichero.write_text(json.dumps(guardado, ensure_ascii=False, indent=2), encoding="utf-8")
+    exportar_ndjson(seccion, guardado, cambiadas, log)
     # Línea resumen de la ejecución (alimentará el índice scraping-log)
     log.info("resumen seccion=%s vistas=%s guardadas=%s errores=%s",
              seccion, len(vistas), nuevas, errores)
+
+
+def exportar_ndjson(seccion, guardado, cambiadas, log):
+    """Añade al .ndjson una línea por página nueva o cambiada (lo lee Logstash).
+
+    El .json de estado se reescribe entero cada vez y Logstash no puede seguirlo;
+    el .ndjson solo crece (append) y Logstash va leyendo las líneas nuevas.
+    Si el .ndjson no existe, se vuelcan todas las páginas ya guardadas.
+    """
+    fichero = DIR_DATOS / f"{seccion}.ndjson"
+    urls = list(guardado) if not fichero.exists() else cambiadas
+    if not urls:
+        return
+    with fichero.open("a", encoding="utf-8") as f:
+        for url in urls:
+            f.write(json.dumps(guardado[url], ensure_ascii=False) + "\n")
+    log.info("ndjson=%s documentos=%s", fichero.name, len(urls))
