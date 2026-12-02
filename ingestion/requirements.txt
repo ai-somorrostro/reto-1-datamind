@@ -67,6 +67,7 @@ prefect==3.9.6
 prometheus_client==0.26.0
 psycopg2-binary==2.9.13
 py-key-value-aio==0.5.0
+pyarrow==26.0.1
 pycparser==3.12
 pydantic==2.14.4
 pydantic-extra-types==2.11.1
