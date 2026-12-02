@@ -17,7 +17,7 @@ from prefect import flow, task, get_run_logger
 # --- CONFIGURACIÓN Y CONEXIÓN A BASE DE DATOS ---
 # Resuelve la ruta relativa a infra/.env para que funcione igual en desarrollo (julen) y producción (g5)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(BASE_DIR, "..", "infra", ".env"))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
 
 DB_USER = os.getenv("POSTGRES_USER", "smartek_admin")
 DB_PASS = os.getenv("POSTGRES_PASSWORD", "Smartek1")
