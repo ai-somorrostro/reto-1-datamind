@@ -1,7 +1,8 @@
 *:Zone.Identifier
 .env
 vigilancia/
-__pycache__/
 .venv/
+*.log
+__pycache__/
 scrapper/datos/
 scrapper/logs/
