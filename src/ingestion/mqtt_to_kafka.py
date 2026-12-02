@@ -14,7 +14,8 @@ from confluent_kafka import Producer
 from dotenv import load_dotenv
 
 # Cargar variables de entorno (MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASSWORD, KAFKA_BOOTSTRAP_SERVERS)
-load_dotenv(os.path.expanduser("~/reto-1-datamind/infra/.env"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
 
 # --- CONFIGURACIÓN DEL PRODUCTOR KAFKA ---
 producer = Producer({
