@@ -19,12 +19,14 @@ from prefect import flow, task, get_run_logger
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, "..", "..", ".env"))
 
+DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
+DB_PORT = os.getenv("POSTGRES_PORT", "5432")
 DB_USER = os.getenv("POSTGRES_USER", "smartek_admin")
 DB_PASS = os.getenv("POSTGRES_PASSWORD", "Smartek1")
 DB_NAME = os.getenv("POSTGRES_DB", "smartek")
 
 # URI de conexión empleada por ConnectorX + PyArrow para leer directamente hacia DataFrames de Polars
-PG_URI = f"postgresql://{DB_USER}:{DB_PASS}@localhost:5432/{DB_NAME}"
+PG_URI = f"postgresql://{DB_USER}:{DB_PASS}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 
 
 # ==============================================================================
@@ -148,7 +150,7 @@ def guardar_y_limpiar(df_resumen: pl.DataFrame, ids_procesados: list[int]):
       C) Elimina telemetría cruda ya procesada con más de 48 horas de antigüedad.
     """
     logger = get_run_logger()
-    conn = psycopg2.connect(dbname=DB_NAME, user=DB_USER, password=DB_PASS, host="localhost")
+    conn = psycopg2.connect(dbname=DB_NAME, user=DB_USER, password=DB_PASS, host=DB_HOST, port=int(DB_PORT))
 
     try:
         with conn.cursor() as cur:
