@@ -1,15 +1,20 @@
-"""Scrapea el manual de la planta y guarda cada página en Markdown (con Docling).
+"""Scrapea una sección de la planta (manual o documentos) y guarda cada página
+en Markdown (con Docling).
 
 Un fichero .md por página, con la metadata en la cabecera (front matter),
 listo para trocearlo (chunking) e indexarlo en una base de datos vectorial:
 
     DIR_DATOS/manual/index.md       <- /manual
     DIR_DATOS/manual/alarmas.md     <- /manual/alarmas
+    DIR_DATOS/documentos/index.md   <- /documentos
+    DIR_DATOS/documentos/ns-01.md   <- /documentos/ns-01
 
 Uso (desde la raíz del proyecto):
-    uv run python src/scrapper/transformacion.py
+    uv run python src/scrapper/scrapper.py manual
+    uv run python src/scrapper/scrapper.py documentos
+    (también vale la URL: .../scrapper.py http://<host>/documentos/)
 """
-import hashlib, json, re, time
+import argparse, hashlib, json, re, time
 from datetime import datetime
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -19,7 +24,7 @@ from docling.document_converter import DocumentConverter
 
 from comun import BASE, DIR_DATOS, configurar_logger, descargar
 
-SECCION = "manual"
+SECCIONES = ("manual", "documentos")
 CAMPOS_META = ("url", "titulo", "revision", "fuente", "fecha_scrapeo", "hash_contenido")
 
 conversor = DocumentConverter(allowed_formats=[InputFormat.HTML])
@@ -48,7 +53,7 @@ def leer_meta(fichero):
     return meta
 
 
-def transformar(url, html):
+def transformar(url, html, seccion):
     """HTML -> metadata + Markdown. Devuelve (pagina, enlaces)."""
     soup = BeautifulSoup(html, "html.parser")
     meta = soup.find("meta", attrs={"name": "revision"})
@@ -65,7 +70,7 @@ def transformar(url, html):
         "url": url,
         "titulo": soup.title.get_text(strip=True) if soup.title else "",
         "revision": meta.get("content") if meta else None,
-        "fuente": SECCION,
+        "fuente": seccion,
         "hash_contenido": hashlib.sha256(texto.encode()).hexdigest(),
         "markdown": md,
     }
@@ -82,11 +87,27 @@ def guardar(pagina):
     return destino
 
 
-def main():
+def leer_seccion():
+    """Sección pedida por línea de comandos: 'manual', 'documentos' o su URL."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("seccion", help="manual | documentos (o la URL de la sección)")
+    arg = parser.parse_args().seccion
+    seccion = urlparse(arg).path.strip("/").split("/")[0] if "://" in arg else arg.strip("/")
+    if seccion not in SECCIONES:
+        parser.error(f"sección desconocida '{arg}'; usa una de: {', '.join(SECCIONES)}")
+    return seccion
+
+
+def main(seccion=None):
+    """Scrapea 'manual' o 'documentos'. Sin argumento, la lee de la línea de comandos."""
+    if seccion is None:
+        seccion = leer_seccion()
+    elif seccion not in SECCIONES:
+        raise ValueError(f"sección desconocida '{seccion}'; usa una de: {', '.join(SECCIONES)}")
     if not BASE:
         raise ValueError("Falta PLANTA_BASE_URL en el .env")
-    log = configurar_logger(f"{SECCION}_md")
-    raiz = f"{BASE}/{SECCION}"
+    log = configurar_logger(f"{seccion}_md")
+    raiz = f"{BASE}/{seccion}"
     pendientes, vistas, nuevas, errores = [raiz], set(), 0, 0
 
     while pendientes:
@@ -102,12 +123,12 @@ def main():
             continue
 
         try:
-            pagina, enlaces = transformar(url, html)
+            pagina, enlaces = transformar(url, html, seccion)
         except Exception as e:                              # noqa: BLE001
             log.error("url=%s docling_error=%s", url, e)
             errores += 1
             continue
-        # solo seguimos enlaces del manual
+        # solo seguimos enlaces de la sección
         pendientes += [e for e in enlaces if e == raiz or e.startswith(raiz + "/")]
 
         # ¿Ha cambiado? Por revision, o por hash del texto si no la tiene
@@ -121,7 +142,7 @@ def main():
         nuevas += 1
 
     log.info("resumen seccion=%s_md vistas=%s guardadas=%s errores=%s",
-             SECCION, len(vistas), nuevas, errores)
+             seccion, len(vistas), nuevas, errores)
 
 
 if __name__ == "__main__":
