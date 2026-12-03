@@ -12,9 +12,9 @@ import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
 
 # Cargar variables de entorno (MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASSWORD)
-# desde el archivo .env ubicado en la carpeta infra/
+# desde el archivo .env ubicado en la raíz del proyecto
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", ".env"))
 
 # Contador global para detener el script automáticamente tras capturar 10 mensajes
 contador = 0
