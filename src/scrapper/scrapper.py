@@ -20,29 +20,67 @@ Uso (desde la raíz del proyecto):
     uv run python src/scrapper/scrapper.py partes
     (también vale la URL: .../scrapper.py http://<host>/documentos/)
 """
-import argparse, hashlib, json, re, time
+import argparse, hashlib, json, logging, os, re, time
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urldefrag, urljoin, urlparse
 
+import requests
 from bs4 import BeautifulSoup
 from docling.datamodel.base_models import InputFormat
 from docling.document_converter import DocumentConverter
+from dotenv import load_dotenv
 
-from comun import BASE, DIR_DATOS, configurar_logger, descargar
-
-SECCIONES = ("manual", "documentos", "partes")
-CAMPOS_META = ("url", "titulo", "revision", "estado", "fuente", "fecha_scrapeo",
-               "hash_contenido")
-
-conversor = DocumentConverter(allowed_formats=[InputFormat.HTML])
+# Config desde .env (así no se suben IPs ni claves a GitHub)
+RAIZ = Path(__file__).resolve().parent.parent.parent
+load_dotenv(RAIZ / ".env")
+BASE = (os.getenv("PLANTA_BASE_URL") or os.getenv("BASE") or "").strip().rstrip("/")
 
 
-def ruta_md(url):
-    """/manual/alarmas -> DIR_DATOS/manual/alarmas.md"""
-    partes = [re.sub(r"[^\w.-]", "_", t) for t in urlparse(url).path.strip("/").split("/") if t]
-    if len(partes) <= 1:                                    # portada de la sección
-        partes.append("index")
-    return DIR_DATOS.joinpath(*partes[:-1], partes[-1] + ".md")
+def ruta(var_env, defecto):
+    """Ruta del .env (relativa a la raíz del proyecto) o una por defecto."""
+    valor = os.getenv(var_env, "").strip()
+    if not valor:
+        return defecto
+    p = Path(valor)
+    return p if p.is_absolute() else RAIZ / p
+
+
+DIR_DATOS = ruta("SCRAPPER_OUTPUT_DIR", Path(__file__).parent / "datos")
+DIR_LOGS = ruta("SCRAPPER_LOG_DIR", Path(__file__).parent / "logs")
+
+
+def configurar_logger(nombre):
+    """Log diario con formato fijo (Logstash lo leerá con grok)."""
+    DIR_LOGS.mkdir(parents=True, exist_ok=True)
+    log = logging.getLogger(f"scrapper.{nombre}")
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+        hoy = datetime.now().strftime("%Y-%m-%d")
+        for h in (logging.FileHandler(DIR_LOGS / f"{nombre}_{hoy}.log", encoding="utf-8"),
+                  logging.StreamHandler()):
+            h.setFormatter(fmt)
+            log.addHandler(h)
+    return log
+
+
+def descargar(url, log, headers=None):
+    """Descarga una página (3 intentos) y apunta estado y tiempo en el log."""
+    for intento in range(1, 4):
+        inicio = time.perf_counter()
+        try:
+            r = requests.get(url, headers=headers, timeout=10)
+            r.raise_for_status()
+            if "charset" not in r.headers.get("Content-Type", "").lower():
+                r.encoding = "utf-8"          # evita tildes rotas
+            ms = round((time.perf_counter() - inicio) * 1000)
+            log.info("url=%s status=%s elapsed_ms=%s ok=true", url, r.status_code, ms)
+            return r.text
+        except requests.RequestException as e:
+            log.error("url=%s intento=%s/3 ok=false error=%s", url, intento, e)
+            time.sleep(2)
+    return None
 
 
 def leer_meta(fichero):
@@ -58,6 +96,21 @@ def leer_meta(fichero):
             k, _, v = linea.partition(": ")
             meta[k] = json.loads(v)
     return meta
+
+
+SECCIONES = ("manual", "documentos", "partes")
+CAMPOS_META = ("url", "titulo", "revision", "estado", "fuente", "fecha_scrapeo",
+               "hash_contenido")
+
+conversor = DocumentConverter(allowed_formats=[InputFormat.HTML])
+
+
+def ruta_md(url):
+    """/manual/alarmas -> DIR_DATOS/manual/alarmas.md"""
+    partes = [re.sub(r"[^\w.-]", "_", t) for t in urlparse(url).path.strip("/").split("/") if t]
+    if len(partes) <= 1:                                    # portada de la sección
+        partes.append("index")
+    return DIR_DATOS.joinpath(*partes[:-1], partes[-1] + ".md")
 
 
 def transformar(url, html, seccion):
