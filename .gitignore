@@ -4,5 +4,6 @@ vigilancia/
 .venv/
 *.log
 __pycache__/
-scrapper/datos/
-scrapper/logs/
+
+# Datos
+datos/
