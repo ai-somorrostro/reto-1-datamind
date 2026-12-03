@@ -1,3 +1,3 @@
-from comun import rascar
+from scrapper import main
 
-rascar("documentos")
+main("documentos")
