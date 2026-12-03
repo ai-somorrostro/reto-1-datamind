@@ -405,7 +405,8 @@ def chunks_de_documento(ruta_md: str, capitulos: dict) -> list:
 
 
 # ---------------------------------------------------------------------------
-# Keywords: TF-IDF sobre todos los chunks (sin LLM)
+# Keywords: las palabras que mejor distinguen a cada chunk.
+# Puntúa más si se repite mucho en el chunk, y menos si aparece en muchos chunks.
 # ---------------------------------------------------------------------------
 
 def tokenizar(texto: str) -> list:
