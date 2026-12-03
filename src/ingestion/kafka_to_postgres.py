@@ -17,9 +17,9 @@ from psycopg2.extras import execute_values
 from confluent_kafka import Consumer
 from dotenv import load_dotenv
 
-# Cargar credenciales y configuración desde infra/.env
+# Cargar credenciales y configuración desde el .env de la raíz del proyecto
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", ".env"))
 
 
 def get_db_conn():

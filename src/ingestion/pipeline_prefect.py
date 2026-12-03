@@ -15,9 +15,9 @@ from dotenv import load_dotenv
 from prefect import flow, task, get_run_logger
 
 # --- CONFIGURACIÓN Y CONEXIÓN A BASE DE DATOS ---
-# Resuelve la ruta relativa a infra/.env para que funcione igual en desarrollo (julen) y producción (g5)
+# Resuelve la ruta relativa al .env de la raíz para que funcione igual en desarrollo (julen) y producción (g5)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(BASE_DIR, "..", "..", "infra", ".env"))
+load_dotenv(os.path.join(BASE_DIR, "..", "..", ".env"))
 
 DB_USER = os.getenv("POSTGRES_USER", "smartek_admin")
 DB_PASS = os.getenv("POSTGRES_PASSWORD", "Smartek1")
@@ -34,8 +34,8 @@ PG_URI = f"postgresql://{DB_USER}:{DB_PASS}@localhost:5432/{DB_NAME}"
 def extraer_datos() -> tuple[pl.DataFrame, pl.DataFrame]:
     """
     Consulta PostgreSQL para obtener:
-      - Telemetría cruda no procesada de horas completas ya finalizadas (< inicio de hora actual).
-      - Piezas fabricadas (OK/KO) dentro del mismo rango temporal.
+    - Telemetría cruda no procesada de horas completas ya finalizadas (< inicio de hora actual).
+    - Piezas fabricadas (OK/KO) dentro del mismo rango temporal.
     """
     logger = get_run_logger()
 
@@ -77,9 +77,9 @@ def extraer_datos() -> tuple[pl.DataFrame, pl.DataFrame]:
 def transformar_con_polars(df_tel: pl.DataFrame, df_piezas: pl.DataFrame) -> pl.DataFrame:
     """
     Transforma los registros segundo a segundo en bloques horarios consolidados por máquina:
-      - Trunca los timestamps a la hora exacta (ventana_inicio).
-      - Calcula medias, máximos, energía en kWh y segundos activos/en error.
-      - Cruza (LEFT JOIN) el conteo de piezas OK y KO producidas en esa misma ventana.
+    - Trunca los timestamps a la hora exacta (ventana_inicio).
+    - Calcula medias, máximos, energía en kWh y segundos activos/en error.
+    - Cruza (LEFT JOIN) el conteo de piezas OK y KO producidas en esa misma ventana.
     """
     logger = get_run_logger()
 
