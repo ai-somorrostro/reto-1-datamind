@@ -110,7 +110,7 @@ services:
   # ----------------------------------------------------------------------------
   # 6. SERVIDOR DE ORQUESTACIÓN (Prefect 3 Server)
   # ----------------------------------------------------------------------------
-  prefect-server:
+prefect-server:
     image: docker.io/prefecthq/prefect:3-latest
     container_name: nf-prefect-server
     restart: unless-stopped
@@ -118,14 +118,16 @@ services:
     ports:
       - "4200:4200"
     environment:
+      PREFECT_API_HOST: 0.0.0.0
       PREFECT_SERVER_API_HOST: 0.0.0.0
     volumes:
       - prefect_data:/root/.prefect
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health')"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 30s
 
   # ----------------------------------------------------------------------------
   # 7. PIPELINE BATCH HORARIO (Prefect 3 + Polars + ConnectorX)
