@@ -65,17 +65,19 @@ services:
   # 4. PUENTE DE INGESTA EN TIEMPO REAL: MQTT -> KAFKA
   # ----------------------------------------------------------------------------
   mqtt-bridge:
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile.ingestion
-    image: smartek-ingestion:latest
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
     container_name: nf-mqtt-bridge
     restart: unless-stopped
-    command: uv run --no-sync python -u src/ingestion/mqtt_to_kafka.py
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u src/ingestion/mqtt_to_kafka.py
     env_file:
       - ../.env
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - ..:/app
+      - uv_venv:/opt/venv
     depends_on:
       - kafka
 
@@ -83,15 +85,20 @@ services:
   # 5. CONSUMIDOR EN TIEMPO REAL: KAFKA -> POLARS -> POSTGRESQL
   # ----------------------------------------------------------------------------
   pg-consumer:
-    image: smartek-ingestion:latest
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
     container_name: nf-pg-consumer
     restart: unless-stopped
-    command: uv run --no-sync python -u src/ingestion/kafka_to_postgres.py
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u src/ingestion/kafka_to_postgres.py
     env_file:
       - ../.env
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       POSTGRES_HOST: postgres
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - ..:/app
+      - uv_venv:/opt/venv
     depends_on:
       kafka:
         condition: service_started
@@ -124,15 +131,20 @@ services:
   # 7. PIPELINE BATCH HORARIO (Prefect 3 + Polars + ConnectorX)
   # ----------------------------------------------------------------------------
   prefect-pipeline:
-    image: smartek-ingestion:latest
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
     container_name: nf-prefect-pipeline
     restart: unless-stopped
-    command: uv run --no-sync python -u src/ingestion/pipeline_prefect.py
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u src/ingestion/pipeline_prefect.py
     env_file:
       - ../.env
     environment:
       PREFECT_API_URL: http://prefect-server:4200/api
       POSTGRES_HOST: postgres
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - ..:/app
+      - uv_venv:/opt/venv
     depends_on:
       prefect-server:
         condition: service_healthy
@@ -146,3 +158,4 @@ volumes:
   kafka_data:
   pg_data:
   prefect_data:
+  uv_venv:
