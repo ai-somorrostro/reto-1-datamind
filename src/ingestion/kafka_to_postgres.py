@@ -25,8 +25,8 @@ load_dotenv(os.path.join(BASE_DIR, "..", "..", ".env"))
 def get_db_conn():
     """Abre y devuelve una nueva conexión contra la base de datos PostgreSQL."""
     return psycopg2.connect(
-        host="localhost",
-        port=5432,
+        host=os.getenv("POSTGRES_HOST", "localhost"),
+        port=int(os.getenv("POSTGRES_PORT", "5432")),
         dbname=os.getenv("POSTGRES_DB", "smartek"),
         user=os.getenv("POSTGRES_USER", "smartek_admin"),
         password=os.getenv("POSTGRES_PASSWORD", "Smartek1")
