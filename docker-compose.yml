@@ -1,0 +1,163 @@
+# ==============================================================================
+# INFRAESTRUCTURA E INGESTA DE DATOS - PROYECTO SMARTEK (RETO 1)
+# Stack: Apache Kafka (KRaft) + Kafka UI + PostgreSQL 16 + Ingesta + Prefect 3
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. BROKER DE MENSAJERÍA EN TIEMPO REAL (Apache Kafka en modo KRaft)
+  # ----------------------------------------------------------------------------
+  kafka:
+    image: docker.io/apache/kafka:3.7.0
+    container_name: nf-kafka
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+
+  # ----------------------------------------------------------------------------
+  # 2. INTERFAZ WEB DE MONITORIZACIÓN DE KAFKA (Kafka UI)
+  # ----------------------------------------------------------------------------
+  kafka-ui:
+    image: docker.io/provectuslabs/kafka-ui:v0.7.2
+    container_name: nf-kafka-ui
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: smartek
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      - kafka
+
+  # ----------------------------------------------------------------------------
+  # 3. BASE DE DATOS RELACIONAL Y ANALÍTICA (PostgreSQL 16 Alpine)
+  # ----------------------------------------------------------------------------
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: nf-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    env_file:
+      - .env
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------------------------------
+  # 4. PUENTE DE INGESTA EN TIEMPO REAL: MQTT -> KAFKA
+  # ----------------------------------------------------------------------------
+  mqtt-bridge:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: nf-mqtt-bridge
+    restart: unless-stopped
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u src/ingestion/mqtt_to_kafka.py
+    env_file:
+      - .env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - .:/app
+      - uv_venv:/opt/venv
+    depends_on:
+      - kafka
+
+  # ----------------------------------------------------------------------------
+  # 5. CONSUMIDOR EN TIEMPO REAL: KAFKA -> POLARS -> POSTGRESQL
+  # ----------------------------------------------------------------------------
+  pg-consumer:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: nf-pg-consumer
+    restart: unless-stopped
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u src/ingestion/kafka_to_postgres.py
+    env_file:
+      - .env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      POSTGRES_HOST: postgres
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - .:/app
+      - uv_venv:/opt/venv
+    depends_on:
+      kafka:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      mqtt-bridge:
+        condition: service_started
+
+# ----------------------------------------------------------------------------
+  # 6. SERVIDOR DE ORQUESTACIÓN (Prefect 3 Server)
+  # ----------------------------------------------------------------------------
+  prefect-server:
+    image: docker.io/prefecthq/prefect:3.9.6-python3.12
+    container_name: nf-prefect-server
+    restart: unless-stopped
+    command: prefect server start --host 0.0.0.0
+    ports:
+      - "4200:4200"
+    environment:
+      PREFECT_API_HOST: 0.0.0.0
+      PREFECT_SERVER_API_HOST: 0.0.0.0
+    volumes:
+      - prefect_data:/root/.prefect
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:4200/api/health\")'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ----------------------------------------------------------------------------
+  # 7. PIPELINE BATCH HORARIO (Prefect 3 + Polars + ConnectorX)
+  # ----------------------------------------------------------------------------
+  prefect-pipeline:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: nf-prefect-pipeline
+    restart: unless-stopped
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u src/ingestion/pipeline_prefect.py
+    env_file:
+      - .env
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      POSTGRES_HOST: postgres
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - .:/app
+      - uv_venv:/opt/venv
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+# ==============================================================================
+# VOLÚMENES PERSISTENTES
+# ==============================================================================
+volumes:
+  kafka_data:
+  pg_data:
+  prefect_data:
+  uv_venv:
