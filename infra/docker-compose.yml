@@ -107,10 +107,10 @@ services:
       mqtt-bridge:
         condition: service_started
 
-  # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
   # 6. SERVIDOR DE ORQUESTACIÓN (Prefect 3 Server)
   # ----------------------------------------------------------------------------
-prefect-server:
+  prefect-server:
     image: docker.io/prefecthq/prefect:3-latest
     container_name: nf-prefect-server
     restart: unless-stopped
