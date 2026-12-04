@@ -16,7 +16,6 @@ están en herramientas_chunks.py. Aquí solo va lo propio de los documentos:
   6. Documentos citados: los enlaces /documentos/ga-impresoras se traducen a GA-01.
   7. Guardar un JSONL: una línea por chunk.
 
-Uso:  python src/chunking/chunks_documentos.py
 """
 
 import os
