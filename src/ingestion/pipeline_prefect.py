@@ -12,7 +12,14 @@ import os
 import polars as pl
 import psycopg2
 from dotenv import load_dotenv
-from prefect import flow, task, get_run_logger
+import sys
+from pathlib import Path
+from prefect import flow, task, get_run_logger, serve
+from prefect.client.schemas.schedules import CronSchedule
+
+# Permite importar el flow del scraper desde src/scrapper
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scrapper"))
+from pipeline_scrapper import flow_scrapper_partes
 
 # --- CONFIGURACIÓN Y CONEXIÓN A BASE DE DATOS ---
 # Resuelve la ruta relativa al .env de la raíz para que funcione igual en desarrollo (julen) y producción (g5)
@@ -233,5 +240,17 @@ def pipeline_smartek():
 
 
 if __name__ == "__main__":
-    # Registra y mantiene activo el despliegue programado en el servidor local de Prefect (cada hora en punto)
-    pipeline_smartek.serve(name="resumen-horario-smartek", cron="0 * * * *")
+    # Deployment 1: Métricas horarias cada hora en punto
+    deploy_horarios = pipeline_smartek.to_deployment(
+        name="resumen-horario-smartek",
+        schedules=[CronSchedule(cron="0 * * * *", timezone="Europe/Madrid")],
+    )
+
+    # Deployment 2: Scrapeo incremental de partes cada día a las 00:30 (hora española)
+    deploy_scrapper_partes = flow_scrapper_partes.to_deployment(
+        name="scrapper-partes-diario",
+        schedules=[CronSchedule(cron="30 0 * * *", timezone="Europe/Madrid")],
+    )
+
+    # Mantiene ambos despliegues activos simultáneamente en el contenedor
+    serve(deploy_horarios, deploy_scrapper_partes)
