@@ -15,7 +15,6 @@ Pasos:
 Las piezas comunes (bloques, secciones, entidades, keywords...) están en
 herramientas_chunks.py; aquí solo va lo propio del manual.
 
-Uso:  python src/chunking/chunks_manual.py
 """
 
 import os
