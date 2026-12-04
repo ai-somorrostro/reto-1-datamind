@@ -31,7 +31,7 @@ services:
   # 2. INTERFAZ WEB DE MONITORIZACIÓN DE KAFKA (Kafka UI)
   # ----------------------------------------------------------------------------
   kafka-ui:
-    image: docker.io/provectuslabs/kafka-ui:latest
+    image: docker.io/provectuslabs/kafka-ui:v0.7.2
     container_name: nf-kafka-ui
     restart: unless-stopped
     ports:
@@ -52,7 +52,7 @@ services:
     ports:
       - "5432:5432"
     env_file:
-      - ../.env
+      - .env
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -71,12 +71,12 @@ services:
     working_dir: /app
     command: uv run --frozen --no-dev python -u src/ingestion/mqtt_to_kafka.py
     env_file:
-      - ../.env
+      - .env
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       UV_PROJECT_ENVIRONMENT: /opt/venv
     volumes:
-      - ..:/app
+      - .:/app
       - uv_venv:/opt/venv
     depends_on:
       - kafka
@@ -91,13 +91,13 @@ services:
     working_dir: /app
     command: uv run --frozen --no-dev python -u src/ingestion/kafka_to_postgres.py
     env_file:
-      - ../.env
+      - .env
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       POSTGRES_HOST: postgres
       UV_PROJECT_ENVIRONMENT: /opt/venv
     volumes:
-      - ..:/app
+      - .:/app
       - uv_venv:/opt/venv
     depends_on:
       kafka:
@@ -111,7 +111,7 @@ services:
   # 6. SERVIDOR DE ORQUESTACIÓN (Prefect 3 Server)
   # ----------------------------------------------------------------------------
   prefect-server:
-    image: docker.io/prefecthq/prefect:3-latest
+    image: docker.io/prefecthq/prefect:3.9.6-python3.12
     container_name: nf-prefect-server
     restart: unless-stopped
     command: prefect server start --host 0.0.0.0
@@ -139,13 +139,13 @@ services:
     working_dir: /app
     command: uv run --frozen --no-dev python -u src/ingestion/pipeline_prefect.py
     env_file:
-      - ../.env
+      - .env
     environment:
       PREFECT_API_URL: http://prefect-server:4200/api
       POSTGRES_HOST: postgres
       UV_PROJECT_ENVIRONMENT: /opt/venv
     volumes:
-      - ..:/app
+      - .:/app
       - uv_venv:/opt/venv
     depends_on:
       prefect-server:
