@@ -1,14 +1,16 @@
 """
-Herramientas comunes del chunking (las usan chunks_manual.py y chunking_documentos.py).
+Herramientas comunes del chunking (las usan chunks_manual, chunks_documentos,
+chunks_partes y chunks_wiki).
 
-  - Lectura del markdown del scrapper (frontmatter + contenido).
+  - Rutas de entrada (datos/scrapper) y salida (datos/chunks).
+  - Lectura del markdown del scrapper (frontmatter + contenido) y del índice de documentos.
   - Secciones por cabeceras y bloques (párrafo, lista, tabla, código).
-  - Partir bloques grandes y juntar bloques en chunks sin pasar del límite.
+  - Partir bloques grandes y juntar bloques en chunks sin pasar del límite
+    (agrupar: con bloques que van en sus propios chunks, como las filas de alarmas).
+  - Campos comunes de todos los chunks (estructura y tipo de contenido).
   - Entidades del dominio (regex) y tipo de contenido.
   - Keywords (TF-IDF sobre todos los chunks).
-  - Vecinos (prev/next) y guardado en JSONL.
-
-No se ejecuta solo: se importa.
+  - Vecinos (prev/next), guardado en JSONL y procesar() para el main de cada chunker.
 """
 
 import json
@@ -22,6 +24,10 @@ from collections import Counter
 # ---------------------------------------------------------------------------
 # Configuración
 # ---------------------------------------------------------------------------
+
+RAIZ = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DIR_SCRAPPER = os.path.join(RAIZ, "datos", "scrapper")
+DIR_CHUNKS = os.path.join(RAIZ, "datos", "chunks")
 
 MAX_CARACTERES = 1500
 MAX_CAPTION = 300   # un párrafo de hasta este tamaño antes de una tabla/código es su "caption"
@@ -124,14 +130,55 @@ def leer_markdown(ruta_md: str) -> tuple:
     """
     Devuelve (contenido, front, offset):
       - front:  frontmatter YAML plano (clave: "valor"), leído con regex, sin PyYAML.
+                Las listas (["a", "b"]) se devuelven como list.
       - offset: nº de líneas del frontmatter, para que los números de línea sean los del fichero.
     """
     with open(ruta_md, encoding="utf-8") as f:
         contenido = f.read()
     m = re.match(r"^---\n(.*?)\n---\n", contenido, re.S)
-    front = dict(re.findall(r'^(\w+):\s*"?(.*?)"?\s*$', m.group(1), re.M)) if m else {}
+    front = {}
+    for clave, valor in (re.findall(r"^(\w+):\s*(.*?)\s*$", m.group(1), re.M) if m else []):
+        if valor.startswith("["):                    # lista JSON: codigos_hms, imagenes (wiki)
+            try:
+                front[clave] = json.loads(valor)
+                continue
+            except json.JSONDecodeError:
+                pass
+        front[clave] = valor[1:-1] if len(valor) > 1 and valor[0] == valor[-1] == '"' else valor
     offset = m.group(0).count("\n") if m else 0
     return contenido, front, offset
+
+
+def ficheros_md(carpeta: str, recursivo: bool = False) -> list:
+    """Rutas de los .md de una carpeta (y sus subcarpetas si recursivo=True)."""
+    if not recursivo:
+        return [os.path.join(carpeta, f) for f in os.listdir(carpeta) if f.endswith(".md")]
+    return [os.path.join(d, f) for d, _, fs in os.walk(carpeta) for f in fs if f.endswith(".md")]
+
+
+# Línea del índice de documentos: "- [PM-IMP-01 · Desatasco del extrusor](/documentos/pm-imp-01): Qué hacer..."
+RE_INDICE_DOCUMENTOS = re.compile(r"^- \[(.+?) · (.+?)\]\(/documentos/([\w\-]+)\):\s*(.*)$")
+
+
+def leer_indice_documentos() -> dict:
+    """
+    documentos/index.md -> {doc_id: {codigo, titulo, categoria, descripcion, orden}}.
+    Lo usan los documentos (su metadata) y los partes (/documentos/pm-imp-01 -> PM-IMP-01).
+    Si aún no se han scrapeado los documentos, solo lleva el propio índice.
+    """
+    indice, categoria = {"index": {"codigo": "", "categoria": "", "orden": 0}}, ""
+    ruta = os.path.join(DIR_SCRAPPER, "documentos", "index.md")
+    if not os.path.exists(ruta):
+        return indice
+    with open(ruta, encoding="utf-8") as f:
+        for linea in f:
+            if linea.startswith("## "):
+                categoria = linea[3:].strip()
+            elif m := RE_INDICE_DOCUMENTOS.match(linea.strip()):
+                codigo, titulo, doc_id, descripcion = m.groups()
+                indice[doc_id] = {"codigo": codigo, "titulo": titulo, "categoria": categoria,
+                                  "descripcion": descripcion, "orden": len(indice)}
+    return indice
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +299,24 @@ def empaquetar(bloques: list, max_chars: int) -> list:
     return chunks
 
 
+def agrupar(bloques, aparte=None, max_chars: int = MAX_CARACTERES) -> list:
+    """
+    Como empaquetar(), pero hay bloques que van en sus propios chunks (una fila de
+    alarma, una orden de mantenimiento...). aparte(b) devuelve los grupos de ese
+    bloque, o None si se empaqueta con los demás.
+    """
+    grupos, pendientes = [], []
+    for b in bloques:
+        propios = aparte(b) if aparte else None
+        if propios is None:
+            pendientes += dividir_bloque(b, max_chars)
+        else:
+            grupos += empaquetar(pendientes, max_chars) if pendientes else []
+            grupos += propios
+            pendientes = []
+    return grupos + (empaquetar(pendientes, max_chars) if pendientes else [])
+
+
 # ---------------------------------------------------------------------------
 # Secciones (por cabeceras markdown)
 # ---------------------------------------------------------------------------
@@ -290,6 +355,33 @@ def dividir_en_secciones(lineas: list, offset: int) -> list:
 # ---------------------------------------------------------------------------
 # Metadata
 # ---------------------------------------------------------------------------
+
+def campos_comunes(titulos: list, ruta: str, nivel: int, grupo: list, texto: str,
+                   parte: int, total_partes: int, url: str = None, n_titulos: int = 3) -> dict:
+    """
+    Campos que llevan los chunks de todas las fuentes: estructura (h1..hN, sección,
+    ruta, parte, líneas) y tipo de contenido. Con url, también el anchor de la sección.
+    Cada chunker añade luego los suyos.
+    """
+    seccion = titulos[-1]
+    tablas = [b for b in grupo if b["tipo"] == "tabla"]
+    campos = {f"h{i}": titulos[i - 1] if len(titulos) >= i else "" for i in range(1, n_titulos + 1)}
+    campos.update(seccion=seccion, ruta=ruta, nivel=nivel)
+    if url is not None:
+        campos.update(anchor=slug(seccion), url_seccion=f"{url}#{slug(seccion)}")
+    campos.update({
+        "parte": parte,
+        "total_partes": total_partes,
+        "linea_inicio": grupo[0]["inicio"],
+        "linea_fin": grupo[-1]["fin"],
+        "n_caracteres": len(texto),
+        "tipo_contenido": tipo_contenido(grupo),
+        "tiene_tabla": bool(tablas),
+        "captions": [b["caption"] for b in grupo if b["caption"]],
+        "columnas_tabla": list(dict.fromkeys(c for t in tablas for c in t["columnas"])),
+    })
+    return campos
+
 
 def columna(b: dict, nombre: str) -> list:
     """Valores de la columna de una tabla cuyo título empieza por `nombre`."""
@@ -377,3 +469,11 @@ def guardar_jsonl(chunks: list, salida: str) -> None:
     for c in chunks:
         print(f"- {c['ruta']} [{c['parte']}/{c['total_partes']}] "
               f"({c['n_caracteres']} car., {c['tipo_contenido']}) kw={c['keywords'][:4]}")
+
+
+def procesar(ficheros: list, chunks_de, salida: str) -> list:
+    """El main de cada chunker: chunks de cada fichero (en orden), keywords y JSONL."""
+    chunks = [c for f in ficheros for c in chunks_de(f)]
+    calcular_keywords(chunks)
+    guardar_jsonl(chunks, salida)
+    return chunks
