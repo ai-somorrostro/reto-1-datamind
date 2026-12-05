@@ -15,7 +15,11 @@ la wiki:
      finales", "envíe un ticket de soporte...") fuera.
   5. Tipo de sección (descripcion, resolucion, herramientas, soluciones...) y
      número de paso ("Paso 2. Comprobar...") para filtrar al recuperar.
-  6. Guardar un JSONL: una línea por chunk.
+  6. Imágenes: el scrapper deja una marca IMGWIKI0003 donde estaba cada foto
+     (su posición en `imagenes` del frontmatter). La marca sale del texto y la
+     foto va a "imagenes_chunk" del chunk donde estaba, para mostrarla en el RAG.
+     "imagenes" sigue teniendo todas las de la página.
+  7. Guardar un JSONL: una línea por chunk.
 
 """
 
@@ -80,6 +84,9 @@ RE_PASO = re.compile(r"^(?:(?:Paso|Opción)\s+(\d+)|(\d+)\.\s)", re.I)
 
 # Enlace del índice: "[h2/0300_0100_0001_0007.md](https://wiki...)"
 RE_ENLACE_MD = re.compile(r"\[([^\]]+\.md)\]\(([^)]+)\)")
+
+# Marca que deja el scrapper donde estaba cada imagen: IMGWIKI0003 -> imagenes[3]
+RE_IMAGEN = re.compile(r"IMGWIKI(\d{4})")
 
 # Paso en negrita en vez de cabecera: "**Paso 1: Apague...**" o "**Paso 1.** Consulte..."
 RE_PASO_NEGRITA = re.compile(r"^\*\*((?:Paso|Opción)\s+\d+)[.:]?\s*(.*?)\*\*\s*(.*)$", re.I)
@@ -148,6 +155,43 @@ def pasos_a_cabeceras(lineas: list) -> list:
         else:
             salida.append(linea)
     return salida
+
+
+def separar_imagenes(texto: str, imagenes: list) -> tuple:
+    """
+    Quita las marcas de imagen del texto. Devuelve (texto limpio, URLs de sus imágenes).
+    Un párrafo que solo era una imagen desaparece sin dejar líneas en blanco de más.
+    """
+    urls = [imagenes[int(n)] for n in RE_IMAGEN.findall(texto) if int(n) < len(imagenes)]
+    texto = "\n".join(l.rstrip() for l in RE_IMAGEN.sub("", texto).split("\n"))
+    return re.sub(r"\n\s*\n(\s*\n)+", "\n\n", texto).strip(), list(dict.fromkeys(urls))
+
+
+def tabla_de_imagenes(b: dict) -> dict:
+    """
+    La wiki pone las fotos una al lado de otra con una tabla de maquetación, sin datos:
+      | IMGWIKI0027 | IMGWIKI0028 |            | **Bobina izquierda** | **Bobina derecha** |
+      |---|---|                                 |---|---|
+                                                | IMGWIKI0000          | IMGWIKI0001        |
+    Al quitar las marcas quedaría "|  |  |" (ruido en el embedding y tiene_tabla falso).
+    Otras veces las fotos van en la cabecera y su explicación en la fila de abajo:
+      | IMGWIKI0000 |
+      |---|
+      | AMS 2 pro: - El lado izquierdo es la Unidad Calefactora 1... |
+    Las dos se convierten en texto, columna a columna: su título o explicación (si
+    tiene) y sus marcas, que siguen en su sitio para asignar las fotos al chunk.
+    Una tabla con títulos de verdad y datos en sus filas no se toca.
+    """
+    if b["tipo"] != "tabla" or not RE_IMAGEN.search(texto_bloque(b)):
+        return b
+    filas = [b["columnas"]] + [celdas(l) for l in b["lineas"]]
+    cabecera_con_texto = any(RE_IMAGEN.sub("", c).strip() for c in filas[0])
+    filas_con_texto = any(RE_IMAGEN.sub("", c).strip() for f in filas[1:] for c in f)
+    if cabecera_con_texto and filas_con_texto:
+        return b
+    lineas = [" ".join(f[i] for f in filas if i < len(f) and f[i]) for i in range(len(filas[0]))]
+    return {**b, "tipo": "texto", "cabeza": "", "pie": "", "columnas": [],
+            "lineas": [l for l in lineas if l]}
 
 
 def limpiar(lineas: list) -> list:
@@ -241,13 +285,15 @@ def chunks_de_pagina(ruta_md: str) -> list:
         "imagenes": front.get("imagenes") or [],
         "videos": front.get("videos") or [],
         # El primer párrafo bajo el primer h2 es la descripción del problema
-        "resumen_doc": next((texto_bloque(b) for s in secciones if len(s["pila"]) == 2
-                             for b in extraer_bloques(limpiar(s["lineas"])) if b["tipo"] == "texto"), ""),
+        "resumen_doc": next((t for s in secciones if len(s["pila"]) == 2
+                             for b in extraer_bloques(limpiar(s["lineas"])) if b["tipo"] == "texto"
+                             if (t := separar_imagenes(texto_bloque(b), [])[0])), ""),
         "fecha_scrapeo": front.get("fecha_scrapeo", ""),
         "hash_contenido": front.get("hash_contenido", ""),
     }
 
     chunks = []
+    sueltas = []          # imágenes de un trozo sin texto, antes del primer chunk: van al siguiente
     for s in secciones:
         titulos = [t for _, t in s["pila"]]
         seccion = titulos[-1]
@@ -255,10 +301,26 @@ def chunks_de_pagina(ruta_md: str) -> list:
             continue
         ruta = " > ".join(titulos)
 
-        grupos = agrupar([b for b in extraer_bloques(limpiar(s["lineas"])) if util(b)])
+        grupos = agrupar([tabla_de_imagenes(b) for b in extraer_bloques(limpiar(s["lineas"])) if util(b)])
 
-        for parte, grupo in enumerate(grupos, 1):
-            texto = "\n\n".join(texto_bloque(b) for b in grupo)
+        # Fuera las marcas de imagen. Un grupo que solo tenía imágenes no es un chunk:
+        # sus fotos van con el texto anterior (o con el siguiente si no hay anterior)
+        piezas = []
+        for grupo in grupos:
+            texto, imgs = separar_imagenes("\n\n".join(texto_bloque(b) for b in grupo),
+                                           meta_doc["imagenes"])
+            if texto:
+                piezas.append((grupo, texto, sueltas + imgs))
+                sueltas = []
+            elif piezas:
+                piezas[-1][2].extend(imgs)
+            elif chunks:
+                chunks[-1]["imagenes_chunk"] += imgs
+            else:
+                sueltas += imgs
+        grupos = [g for g, _, _ in piezas]
+
+        for parte, (grupo, texto, imagenes_chunk) in enumerate(piezas, 1):
             tablas = [b for b in grupo if b["tipo"] == "tabla"]
             paso = RE_PASO.match(seccion)
 
@@ -308,6 +370,9 @@ def chunks_de_pagina(ruta_md: str) -> list:
                 "url_incidencia": enlace.group(2) if enlace else "",
                 "modelo_wiki_incidencia": enlace.group(1).split("/")[0] if enlace else "",
                 "doc_id_incidencia": f"{impresora_dir}/{pagina}" if pagina else "",
+                # --- Imágenes de este chunk (URLs), para mostrarlas junto a la respuesta ---
+                "imagenes_chunk": imagenes_chunk,
+                "n_imagenes_chunk": len(imagenes_chunk),
                 # --- Entidades ---
                 **ent,
                 # --- Texto ---
@@ -316,6 +381,11 @@ def chunks_de_pagina(ruta_md: str) -> list:
                 "texto_completo": f"[Bambu Lab {meta_doc['impresora']} · {ruta}{sufijo}]\n{texto}",
             })
 
+    if sueltas and chunks:                              # página que acaba en imágenes sin texto
+        chunks[-1]["imagenes_chunk"] += sueltas
+    for c in chunks:
+        c["imagenes_chunk"] = list(dict.fromkeys(c["imagenes_chunk"]))
+        c["n_imagenes_chunk"] = len(c["imagenes_chunk"])
     enlazar_vecinos(chunks)
     return chunks
 
