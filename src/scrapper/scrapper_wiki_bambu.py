@@ -10,8 +10,18 @@ su página en la wiki. Varios códigos comparten página, así que se guarda un
     DIR_DATOS/wiki_bambu/H2D/index.md                         <- tabla de códigos
     DIR_DATOS/wiki_bambu/H2D/h2/0300_0100_0001_0007.md        <- una incidencia
 
+La wiki reutiliza páginas entre modelos: un código de la H2D puede estar explicado
+en una página de la X1 (/es/x1/...), del AMS (/es/ams/...), etc. Solo se
+descargan las páginas de la sección de la propia impresora (H2D -> /es/h2d/...,
+H2D Pro -> /es/h2d-pro/...); el índice sigue teniendo todos sus códigos.
+
 Si una página no ha cambiado (mismo hash del texto y mismos códigos) no se
 reescribe.
+
+Las imágenes no se pueden meter en el Markdown, pero sí dónde estaban: cada <img>
+se cambia por una marca IMGWIKI0000, IMGWIKI0001... (su posición en la lista
+`imagenes` del frontmatter). El chunker la usa para saber qué fotos van con
+cada chunk (cada paso con las suyas) y la quita del texto.
 
 Uso (desde la raíz del proyecto):
     uv run python src/scrapper/llamada_wikiBambu.py           (H2D, la de la planta)
@@ -140,10 +150,15 @@ def url_es(wiki):
     return f"{WIKI}/{IDIOMA}{urlparse(wiki).path}"
 
 
+def modelo_wiki(url):
+    """'https://wiki.bambulab.com/es/h2/troubleshooting/...' -> 'h2'"""
+    return urlparse(url).path.strip("/").split("/")[1]
+
+
 def ruta_md(impresora, url):
     """.../es/h2/troubleshooting/hmscode/0300_0100_0001_0007 -> H2D/h2/0300_0100_0001_0007.md"""
-    partes = urlparse(url).path.strip("/").split("/")
-    modelo, nombre = partes[1], re.sub(r"[^\w.-]", "_", partes[-1])
+    modelo = modelo_wiki(url)
+    nombre = re.sub(r"[^\w.-]", "_", urlparse(url).path.strip("/").split("/")[-1])
     return DIR_SALIDA / impresora.replace(" ", "_") / modelo / f"{nombre}.md"
 
 
@@ -152,6 +167,10 @@ def escribir(destino, meta, markdown):
     destino.parent.mkdir(parents=True, exist_ok=True)
     cabecera = "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in meta.items())
     destino.write_text(f"---\n{cabecera}\n---\n\n{markdown}\n", encoding="utf-8")
+
+
+# Marca de imagen en el Markdown: solo letras y números, para que Docling no la escape
+MARCA_IMAGEN = "IMGWIKI"
 
 
 def transformar(url, html, impresora, cods):
@@ -165,7 +184,10 @@ def transformar(url, html, impresora, cods):
         a.decompose()                                       # los "¶" de los títulos
     for a in contenido.find_all("a", href=True):
         a["href"] = urljoin(url, a["href"])                 # enlaces absolutos
-    imagenes = [urljoin(url, i["src"]) for i in contenido.find_all("img", src=True)]
+    imgs = contenido.find_all("img", src=True)
+    imagenes = [urljoin(url, i["src"]) for i in imgs]
+    for n, img in enumerate(imgs):                          # la imagen deja su marca en su sitio
+        img.replace_with(f" {MARCA_IMAGEN}{n:04d} ")
     videos = [urljoin(url, f["src"]) for f in contenido.find_all("iframe", src=True)]
     for t in contenido(["script", "style", "img", "iframe"]):
         t.decompose()
@@ -186,7 +208,9 @@ def transformar(url, html, impresora, cods):
         "videos": videos,
         "fuente": "wiki_bambu",
         "fecha_scrapeo": None,
-        "hash_contenido": hashlib.sha256(texto.encode()).hexdigest(),
+        # Con las imágenes: get_text() no ve las marcas IMGWIKI dentro de <template>,
+        # y así una página también se reescribe si cambian sus fotos
+        "hash_contenido": hashlib.sha256((texto + "\n" + "\n".join(imagenes)).encode()).hexdigest(),
     }
     return meta, f"{md}\n\n## Códigos HMS de esta incidencia\n\n{lista}"
 
@@ -213,16 +237,23 @@ def guardar_indice(impresora, registros):
     return destino
 
 
+def seccion_wiki(impresora):
+    """Sección de la wiki de la impresora: 'H2D' -> 'h2d', 'H2D Pro' -> 'h2d-pro'."""
+    return impresora.lower().replace(" ", "-")
+
+
 def scrapear(impresora):
     log = configurar_logger(f"wiki_bambu_{impresora.replace(' ', '_')}")
     registros = codigos(impresora, log)
 
-    # Agrupar los códigos por página de la wiki
+    # Agrupar los códigos por página de la wiki (solo las de la sección de la impresora)
+    modelo = seccion_wiki(impresora)
     paginas = {}
     for r in registros:
-        if r.get("wiki"):
+        if r.get("wiki") and modelo_wiki(url_es(r["wiki"])) == modelo:
             paginas.setdefault(url_es(r["wiki"]), []).append(r)
-    log.info("impresora=%s codigos=%s paginas=%s", impresora, len(registros), len(paginas))
+    log.info("impresora=%s seccion=%s codigos=%s paginas=%s",
+             impresora, modelo, len(registros), len(paginas))
     log.info("Índice guardado: %s", guardar_indice(impresora, registros))
 
     nuevas = errores = 0
