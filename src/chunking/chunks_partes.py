@@ -21,9 +21,9 @@ import re
 from datetime import date
 
 from herramientas_chunks import (
-    MAX_CARACTERES, calcular_keywords, celdas, dividir_bloque, dividir_en_secciones,
-    empaquetar, enlazar_vecinos, extraer_bloques, extraer_entidades, guardar_jsonl,
-    leer_markdown, slug, texto_bloque, tipo_contenido,
+    DIR_CHUNKS, DIR_SCRAPPER, MAX_CARACTERES, agrupar, campos_comunes, celdas, dividir_bloque,
+    dividir_en_secciones, enlazar_vecinos, extraer_bloques, extraer_entidades, ficheros_md,
+    leer_indice_documentos, leer_markdown, procesar, slug, texto_bloque,
 )
 
 
@@ -31,9 +31,8 @@ from herramientas_chunks import (
 # Configuración
 # ---------------------------------------------------------------------------
 
-RAIZ = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-ENTRADA = os.path.join(RAIZ, "datos", "scrapper", "partes")
-SALIDA = os.path.join(RAIZ, "datos", "chunks", "chunks_partes.jsonl")
+ENTRADA = os.path.join(DIR_SCRAPPER, "partes")
+SALIDA = os.path.join(DIR_CHUNKS, "chunks_partes.jsonl")
 
 # Tabla de partes de mantenimiento: la que tiene esta columna
 COLUMNA_OM = "Orden de mantenimiento"
@@ -148,20 +147,11 @@ def fichas_mantenimiento(b: dict) -> list:
     return fichas
 
 
-def agrupar(bloques: list) -> list:
-    """
-    Como empaquetar(), pero cada orden de mantenimiento va en su chunk
-    (o en varios si su texto no cabe).
-    """
-    grupos, pendientes = [], []
-    for b in map(tabla_vacia, bloques):
-        if COLUMNA_OM in b.get("columnas", []):
-            grupos += empaquetar(pendientes, MAX_CARACTERES) if pendientes else []
-            grupos += [[t] for f in fichas_mantenimiento(b) for t in dividir_bloque(f, MAX_CARACTERES)]
-            pendientes = []
-        else:
-            pendientes += dividir_bloque(b, MAX_CARACTERES)
-    return grupos + (empaquetar(pendientes, MAX_CARACTERES) if pendientes else [])
+def ordenes_mantenimiento(b: dict):
+    """Cada orden de mantenimiento va en su chunk (o en varios si su texto no cabe)."""
+    if COLUMNA_OM not in b.get("columnas", []):
+        return None
+    return [[t] for f in fichas_mantenimiento(b) for t in dividir_bloque(f, MAX_CARACTERES)]
 
 
 def horas(grupo: list) -> list:
@@ -210,15 +200,6 @@ def entidades_parte(texto: str, grupo: list, indice_docs: dict) -> dict:
     return {campo: sorted(set(v for v in valores if v != "-")) for campo, valores in ent.items()}
 
 
-def leer_indice_documentos() -> dict:
-    """/documentos/pm-imp-01 -> PM-IMP-01, leyendo el índice de documentos si existe."""
-    ruta = os.path.join(RAIZ, "datos", "scrapper", "documentos", "index.md")
-    if not os.path.exists(ruta):
-        return {}
-    with open(ruta, encoding="utf-8") as f:
-        return {doc: cod for cod, doc in re.findall(r"^- \[(.+?) · .+?\]\(/documentos/([\w\-]+)\)", f.read(), re.M)}
-
-
 # ---------------------------------------------------------------------------
 # Chunks de un parte
 # ---------------------------------------------------------------------------
@@ -255,7 +236,7 @@ def chunks_de_parte(ruta_md: str, indice_docs: dict) -> list:
         # "Alarmas > Alarmas" -> "Alarmas": sin títulos repetidos seguidos
         ruta = " > ".join(t for i, t in enumerate(titulos) if i == 0 or t != titulos[i - 1])
 
-        grupos = agrupar(extraer_bloques(s["lineas"]))
+        grupos = agrupar(map(tabla_vacia, extraer_bloques(s["lineas"])), ordenes_mantenimiento)
 
         for parte, grupo in enumerate(grupos, 1):
             texto = "\n\n".join(texto_bloque(b) for b in grupo)
@@ -266,32 +247,18 @@ def chunks_de_parte(ruta_md: str, indice_docs: dict) -> list:
 
             chunks.append({
                 **meta_doc,
-                # --- Estructura ---
                 "chunk_id": f"{doc_id}::{len(chunks):03d}::{slug(om.get('orden_mantenimiento') or seccion)}",
-                "h1": titulos[0],
-                "h2": titulos[1] if len(titulos) > 1 else "",
-                "h3": titulos[2] if len(titulos) > 2 else "",
-                "seccion": seccion,
-                "ruta": ruta,
-                "nivel": s["pila"][-1][0],
-                "anchor": slug(seccion),
-                "url_seccion": f"{url}#{slug(seccion)}",
-                "parte": parte,
-                "total_partes": len(grupos),
-                "linea_inicio": grupo[0]["inicio"],
-                "linea_fin": grupo[-1]["fin"],
-                "n_caracteres": len(texto),
+                # --- Estructura y tipo de contenido ---
+                **campos_comunes(titulos, ruta, s["pila"][-1][0], grupo, texto,
+                                 parte, len(grupos), url=url),
+                # La ficha de una orden de mantenimiento no es un caption
+                "captions": [b["caption"] for b in grupo if b["caption"] and "om" not in b],
                 # --- Tiempo: para filtrar por fecha y hora ---
                 "hora_inicio": min(hs) if hs else "",
                 "hora_fin": max(hs) if hs else "",
                 "timestamp_inicio": f"{fecha}T{min(hs)}" if fecha and hs else "",
                 "n_filas": sum(len(b["lineas"]) for b in tablas),
-                # --- Tipo de contenido ---
-                "tipo_contenido": tipo_contenido(grupo),
-                "tiene_tabla": bool(tablas),
                 "sin_datos": all(b.get("sin_datos") for b in grupo),
-                "captions": [b["caption"] for b in grupo if b["caption"] and "om" not in b],
-                "columnas_tabla": list(dict.fromkeys(c for t in tablas for c in t["columnas"])),
                 # --- Parte de mantenimiento (vacío en el resto) ---
                 "es_parte_mantenimiento": bool(om),
                 "orden_mantenimiento": om.get("orden_mantenimiento", ""),
@@ -316,13 +283,11 @@ def chunks_de_parte(ruta_md: str, indice_docs: dict) -> list:
 # ---------------------------------------------------------------------------
 
 def main():
-    indice_docs = leer_indice_documentos()
+    # /documentos/pm-imp-01 -> PM-IMP-01
+    indice_docs = {d: v["codigo"] for d, v in leer_indice_documentos().items() if v["codigo"]}
     # index.md primero, luego los días en orden
-    ficheros = sorted((f for f in os.listdir(ENTRADA) if f.endswith(".md")),
-                      key=lambda f: (f != "index.md", f))
-    chunks = [c for f in ficheros for c in chunks_de_parte(os.path.join(ENTRADA, f), indice_docs)]
-    calcular_keywords(chunks)
-    guardar_jsonl(chunks, SALIDA)
+    ficheros = sorted(ficheros_md(ENTRADA), key=lambda f: (os.path.basename(f) != "index.md", f))
+    procesar(ficheros, lambda f: chunks_de_parte(f, indice_docs), SALIDA)
 
 
 if __name__ == "__main__":
