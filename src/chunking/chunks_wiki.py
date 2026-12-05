@@ -1,10 +1,5 @@
 """
-Chunking de las incidencias HMS de la wiki de Bambu Lab
-(datos/scrapper/wiki_bambu/<IMPRESORA>/**/*.md) con metadata, para indexarlas
-en un vector store (RAG).
-
-Las piezas comunes (secciones, bloques, empaquetado, entidades, keywords y las
-regex compartidas) están en herramientas_chunks.py. Aquí solo va lo propio de
+Aquí solo va lo propio de
 la wiki:
   1. Dos tipos de fichero (los deja scrapper_wiki_bambu.py):
        <IMPRESORA>/index.md          tabla con todos los códigos HMS de la impresora

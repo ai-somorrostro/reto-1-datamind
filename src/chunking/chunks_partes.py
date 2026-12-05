@@ -1,9 +1,5 @@
 """
-Chunking de los partes diarios de la planta (datos/scrapper/partes/*.md) con
-metadata, para indexarlos en un vector store (RAG).
-
-Las piezas comunes (secciones, bloques, empaquetado, entidades y keywords)
-están en herramientas_chunks.py. Aquí solo va lo propio de los partes:
+ Aquí solo va lo propio de los partes:
   1. Un parte por día (AAAA-MM-DD.md): fecha, estado (cerrado / en curso),
      horas con anotaciones y ratos sin ellas, y las cifras del Resumen.
   2. Casi todo son tablas: se juntan filas hasta MAX_CARACTERES repitiendo los

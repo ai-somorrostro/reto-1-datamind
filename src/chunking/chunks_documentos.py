@@ -1,9 +1,5 @@
 """
-Chunking de los documentos de la planta (datos/scrapper/documentos/*.md) con
-metadata, para indexarlos en un vector store (RAG).
-
-Las piezas comunes (secciones, bloques, empaquetado, entidades y keywords)
-están en herramientas_chunks.py. Aquí solo va lo propio de los documentos:
+Aquí solo va lo propio de los documentos:
   1. Índice (index.md): código, categoría y orden de cada documento.
   2. Tipo de documento por su código: PM procedimiento, GA guía de averías,
      FT ficha técnica, FM ficha de material, NS norma, OR organización.
