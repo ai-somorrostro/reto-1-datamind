@@ -27,10 +27,9 @@ import os
 import re
 
 from herramientas_chunks import (
-    DIR_CHUNKS, DIR_SCRAPPER, MAX_CARACTERES, TIPO_MAQUINA, calcular_keywords, celdas,
-    columna, dividir_bloque, dividir_en_secciones, empaquetar, enlazar_vecinos, extraer_bloques,
-    extraer_entidades, ficheros_md, fila, guardar_jsonl, leer_markdown, slug,
-    texto_bloque, tipo_contenido,
+    DIR_CHUNKS, DIR_SCRAPPER, MAX_CARACTERES, TIPO_MAQUINA, agrupar, campos_comunes, celdas,
+    columna, dividir_bloque, dividir_en_secciones, enlazar_vecinos, extraer_bloques,
+    extraer_entidades, ficheros_md, fila, leer_markdown, procesar, slug, texto_bloque,
 )
 
 
@@ -219,24 +218,18 @@ def sin_columna(b: dict, nombre: str) -> tuple:
             "cabeza": fila(columnas) + "\n|" + "---|" * len(columnas)}, valores
 
 
-def agrupar(bloques: list) -> list:
+def filas_indice(b: dict):
     """
-    Como empaquetar(), pero cada fila de la tabla del índice va sola en su chunk
-    (con los títulos de la tabla). Cada fila lleva su enlace en "incidencia".
+    Cada fila de la tabla del índice va sola en su chunk (con los títulos de la tabla),
+    sin la columna del enlace, que pasa a "incidencia".
     """
-    grupos, pendientes = [], []
-    for b in bloques:
-        b, enlaces = sin_columna(b, COLUMNA_INCIDENCIA)
-        if enlaces:
-            grupos += empaquetar(pendientes, MAX_CARACTERES) if pendientes else []
-            filas = dividir_bloque(b, MAX_CARACTERES, una_por_trozo=True)
-            # Si una fila no cupiera se partiría en varios trozos y los enlaces se desalinearían
-            assert len(filas) == len(enlaces), "fila del índice más larga que MAX_CARACTERES"
-            grupos += [[{**f, "incidencia": e}] for f, e in zip(filas, enlaces)]
-            pendientes = []
-        else:
-            pendientes += dividir_bloque(b, MAX_CARACTERES)
-    return grupos + (empaquetar(pendientes, MAX_CARACTERES) if pendientes else [])
+    b, enlaces = sin_columna(b, COLUMNA_INCIDENCIA)
+    if not enlaces:
+        return None
+    filas = dividir_bloque(b, MAX_CARACTERES, una_por_trozo=True)
+    # Si una fila no cupiera se partiría en varios trozos y los enlaces se desalinearían
+    assert len(filas) == len(enlaces), "fila del índice más larga que MAX_CARACTERES"
+    return [[{**f, "incidencia": e}] for f, e in zip(filas, enlaces)]
 
 
 def tipo_seccion(titulos: list) -> str:
@@ -301,7 +294,8 @@ def chunks_de_pagina(ruta_md: str) -> list:
             continue
         ruta = " > ".join(titulos)
 
-        grupos = agrupar([tabla_de_imagenes(b) for b in extraer_bloques(limpiar(s["lineas"])) if util(b)])
+        grupos = agrupar([tabla_de_imagenes(b) for b in extraer_bloques(limpiar(s["lineas"])) if util(b)],
+                         filas_indice)
 
         # Fuera las marcas de imagen. Un grupo que solo tenía imágenes no es un chunk:
         # sus fotos van con el texto anterior (o con el siguiente si no hay anterior)
@@ -321,7 +315,6 @@ def chunks_de_pagina(ruta_md: str) -> list:
         grupos = [g for g, _, _ in piezas]
 
         for parte, (grupo, texto, imagenes_chunk) in enumerate(piezas, 1):
-            tablas = [b for b in grupo if b["tipo"] == "tabla"]
             paso = RE_PASO.match(seccion)
 
             # Fila del índice: su código y el enlace a la página de la incidencia
@@ -343,27 +336,12 @@ def chunks_de_pagina(ruta_md: str) -> list:
 
             chunks.append({
                 **meta_doc,
-                # --- Estructura ---
                 "chunk_id": f"{doc_id}::{len(chunks):04d}::{slug(alarma or seccion)[:60]}",
-                "h1": titulos[0],
-                "h2": titulos[1] if len(titulos) > 1 else "",
-                "h3": titulos[2] if len(titulos) > 2 else "",
-                "h4": titulos[3] if len(titulos) > 3 else "",
-                "seccion": seccion,
-                "ruta": ruta,
-                "nivel": s["pila"][-1][0],
+                # --- Estructura y tipo de contenido ---
+                **campos_comunes(titulos, ruta, s["pila"][-1][0], grupo, texto,
+                                 parte, len(grupos), n_titulos=4),
                 "tipo_seccion": "fila_indice" if incidencia else tipo_seccion(titulos),
                 "paso": int(paso.group(1) or paso.group(2)) if paso else None,
-                "parte": parte,
-                "total_partes": len(grupos),
-                "linea_inicio": grupo[0]["inicio"],
-                "linea_fin": grupo[-1]["fin"],
-                "n_caracteres": len(texto),
-                # --- Tipo de contenido ---
-                "tipo_contenido": tipo_contenido(grupo),
-                "tiene_tabla": bool(tablas),
-                "captions": [b["caption"] for b in grupo if b["caption"]],
-                "columnas_tabla": list(dict.fromkeys(c for t in tablas for c in t["columnas"])),
                 # --- Fila del índice (vacío en las incidencias) ---
                 "es_fila_alarma": bool(incidencia),
                 "alarma": alarma,
@@ -399,9 +377,7 @@ def main():
     ficheros = sorted(ficheros_md(ENTRADA, recursivo=True),
                       key=lambda f: (os.path.relpath(f, ENTRADA).split(os.sep)[0],
                                      os.path.basename(f) != "index.md", os.path.basename(f), f))
-    chunks = [c for f in ficheros for c in chunks_de_pagina(f)]
-    calcular_keywords(chunks)
-    guardar_jsonl(chunks, SALIDA)
+    procesar(ficheros, chunks_de_pagina, SALIDA)
 
 
 if __name__ == "__main__":
