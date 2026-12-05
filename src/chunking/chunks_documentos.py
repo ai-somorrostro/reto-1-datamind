@@ -1,9 +1,5 @@
 """
-Chunking de los documentos de la planta (datos/scrapper/documentos/*.md) con
-metadata, para indexarlos en un vector store (RAG).
-
-Las piezas comunes (secciones, bloques, empaquetado, entidades y keywords)
-están en herramientas_chunks.py. Aquí solo va lo propio de los documentos:
+Aquí solo va lo propio de los documentos:
   1. Índice (index.md): código, categoría y orden de cada documento.
   2. Tipo de documento por su código: PM procedimiento, GA guía de averías,
      FT ficha técnica, FM ficha de material, NS norma, OR organización.
@@ -22,9 +18,10 @@ import os
 import re
 
 from herramientas_chunks import (
-    ENTIDADES, MAX_CARACTERES, TIPO_MAQUINA, calcular_keywords, celdas, dividir_bloque,
-    dividir_en_secciones, empaquetar, enlazar_vecinos, extraer_bloques, extraer_entidades,
-    guardar_jsonl, leer_markdown, slug, texto_bloque, tipo_contenido,
+    DIR_CHUNKS, DIR_SCRAPPER, ENTIDADES, MAX_CARACTERES, TIPO_MAQUINA, agrupar, campos_comunes,
+    celdas, dividir_bloque, dividir_en_secciones, enlazar_vecinos, extraer_bloques,
+    extraer_entidades, ficheros_md, leer_indice_documentos, leer_markdown, procesar, slug,
+    texto_bloque,
 )
 
 
@@ -32,9 +29,8 @@ from herramientas_chunks import (
 # Configuración
 # ---------------------------------------------------------------------------
 
-RAIZ = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-ENTRADA = os.path.join(RAIZ, "datos", "scrapper", "documentos")
-SALIDA = os.path.join(RAIZ, "datos", "chunks", "chunks_documentos.jsonl")
+ENTRADA = os.path.join(DIR_SCRAPPER, "documentos")
+SALIDA = os.path.join(DIR_CHUNKS, "chunks_documentos.jsonl")
 
 TIPO_DOC = {
     "PM": "procedimiento", "GA": "guia_averias", "FT": "ficha_tecnica",
@@ -48,9 +44,6 @@ COLUMNA_ALARMA = "Código (code)"
 # ---------------------------------------------------------------------------
 # Regex propias de los documentos
 # ---------------------------------------------------------------------------
-
-# Línea del índice: "- [PM-IMP-01 · Desatasco del extrusor](/documentos/pm-imp-01): Qué hacer..."
-RE_INDICE = re.compile(r"^- \[(.+?) · (.+?)\]\(/documentos/([\w\-]+)\):\s*(.*)$")
 
 # Ficha de los procedimientos: "**Clave:** valor · **Clave:** valor"
 RE_FICHA = re.compile(r"\*\*([^*:]+):\*\*\s*(.*?)\s*(?=·\s*\*\*|$)")
@@ -72,22 +65,8 @@ RE_NUM = re.compile(r"\b\d{4,5}\b")
 
 
 # ---------------------------------------------------------------------------
-# Índice y códigos de alarma
+# Códigos de alarma y ficha
 # ---------------------------------------------------------------------------
-
-def leer_indice() -> dict:
-    """index.md -> {doc_id: {codigo, titulo, categoria, descripcion, orden}}"""
-    indice, categoria = {"index": {"codigo": "", "categoria": "", "orden": 0}}, ""
-    with open(os.path.join(ENTRADA, "index.md"), encoding="utf-8") as f:
-        for linea in f:
-            if linea.startswith("## "):
-                categoria = linea[3:].strip()
-            elif m := RE_INDICE.match(linea.strip()):
-                codigo, titulo, doc_id, descripcion = m.groups()
-                indice[doc_id] = {"codigo": codigo, "titulo": titulo, "categoria": categoria,
-                                  "descripcion": descripcion, "orden": len(indice)}
-    return indice
-
 
 def codigos_alarma(texto: str) -> list:
     """
@@ -146,20 +125,11 @@ def columna_alarma(b: dict) -> list:
     return [celdas(l)[idx].strip("`") for l in b["lineas"]]
 
 
-def agrupar(bloques: list) -> list:
-    """
-    Como empaquetar() del manual, pero cada fila de una tabla de alarmas va sola
-    en su chunk (con su caption y los títulos de la tabla).
-    """
-    grupos, pendientes = [], []
-    for b in bloques:
-        if columna_alarma(b):
-            grupos += empaquetar(pendientes, MAX_CARACTERES) if pendientes else []
-            grupos += [[fila] for fila in dividir_bloque(b, MAX_CARACTERES, una_por_trozo=True)]
-            pendientes = []
-        else:
-            pendientes += dividir_bloque(b, MAX_CARACTERES)
-    return grupos + (empaquetar(pendientes, MAX_CARACTERES) if pendientes else [])
+def filas_alarma(b: dict):
+    """Cada fila de una tabla de alarmas va sola en su chunk (con su caption y los títulos)."""
+    if not columna_alarma(b):
+        return None
+    return [[fila] for fila in dividir_bloque(b, MAX_CARACTERES, una_por_trozo=True)]
 
 
 def chunks_de_documento(ruta_md: str, indice: dict) -> list:
@@ -209,36 +179,20 @@ def chunks_de_documento(ruta_md: str, indice: dict) -> list:
                            if meta_doc["tipo_doc"] == "guia_averias" and len(titulos) > 1 and " · " in seccion
                            else [])
 
-        grupos = agrupar(extraer_bloques(s["lineas"]))
+        grupos = agrupar(extraer_bloques(s["lineas"]), filas_alarma)
 
         for parte, grupo in enumerate(grupos, 1):
             texto = "\n\n".join(texto_bloque(b) for b in grupo)
             sufijo = f" (parte {parte}/{len(grupos)})" if len(grupos) > 1 else ""
-            tablas = [b for b in grupo if b["tipo"] == "tabla"]
             fila_alarma = len(grupo) == 1 and len(columna_alarma(grupo[0])) == 1
 
             chunks.append({
                 **meta_doc,
-                # --- Estructura ---
                 "chunk_id": f"{doc_id}::{len(chunks):03d}::{slug(seccion)}",
-                "h1": titulos[0],
-                "h2": titulos[1] if len(titulos) > 1 else "",
-                "h3": titulos[2] if len(titulos) > 2 else "",
-                "seccion": seccion,
-                "ruta": ruta,
-                "nivel": s["pila"][-1][0],
-                "anchor": slug(seccion),
-                "url_seccion": f"{url}#{slug(seccion)}",
-                "parte": parte,
-                "total_partes": len(grupos),
-                "linea_inicio": grupo[0]["inicio"],
-                "linea_fin": grupo[-1]["fin"],
-                "n_caracteres": len(texto),
-                # --- Tipo de contenido ---
-                "tipo_contenido": tipo_contenido(grupo),
-                "tiene_tabla": bool(tablas),
-                "captions": [b["caption"] for b in grupo if b["caption"]],
-                "columnas_tabla": list(dict.fromkeys(c for t in tablas for c in t["columnas"])),
+                # --- Estructura y tipo de contenido ---
+                **campos_comunes(titulos, ruta, s["pila"][-1][0], grupo, texto,
+                                 parte, len(grupos), url=url),
+                # --- Fila de una tabla de alarmas ---
                 "es_fila_alarma": fila_alarma,
                 "alarma": columna_alarma(grupo[0])[0] if fila_alarma else "",
                 # --- Entidades ---
@@ -266,12 +220,10 @@ def chunks_de_documento(ruta_md: str, indice: dict) -> list:
 # ---------------------------------------------------------------------------
 
 def main():
-    indice = leer_indice()
-    ficheros = sorted((f for f in os.listdir(ENTRADA) if f.endswith(".md")),
-                      key=lambda f: (indice.get(f[:-3], {}).get("orden", 999), f))
-    chunks = [c for f in ficheros for c in chunks_de_documento(os.path.join(ENTRADA, f), indice)]
-    calcular_keywords(chunks)
-    guardar_jsonl(chunks, SALIDA)
+    indice = leer_indice_documentos()
+    nombre = lambda f: os.path.basename(f)[:-3]
+    ficheros = sorted(ficheros_md(ENTRADA), key=lambda f: (indice.get(nombre(f), {}).get("orden", 999), f))
+    procesar(ficheros, lambda f: chunks_de_documento(f, indice), SALIDA)
 
 
 if __name__ == "__main__":

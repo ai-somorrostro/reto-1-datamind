@@ -1,7 +1,4 @@
 """
-Chunking del manual de la planta (datos/scrapper/manual/*.md) con metadata,
-para indexarlo en un vector store (RAG).
-
 Pasos:
   1. Leer el frontmatter de cada markdown (url, título, revisión...).
   2. Partir el documento en secciones por cabeceras (#, ##, ###, ####).
@@ -21,9 +18,9 @@ import os
 import re
 
 from herramientas_chunks import (
-    MAX_CARACTERES, calcular_keywords, celdas, dividir_bloque, dividir_en_secciones,
-    empaquetar, enlazar_vecinos, extraer_bloques, extraer_entidades, guardar_jsonl,
-    leer_markdown, slug, texto_bloque, tipo_contenido,
+    DIR_CHUNKS, DIR_SCRAPPER, MAX_CARACTERES, agrupar, campos_comunes, celdas, dividir_bloque,
+    dividir_en_secciones, enlazar_vecinos, extraer_bloques, extraer_entidades, ficheros_md,
+    leer_markdown, procesar, slug, texto_bloque,
 )
 
 
@@ -31,9 +28,8 @@ from herramientas_chunks import (
 # Configuración
 # ---------------------------------------------------------------------------
 
-RAIZ = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-ENTRADA = os.path.join(RAIZ, "datos", "scrapper", "manual")
-SALIDA = os.path.join(RAIZ, "datos", "chunks", "chunks_manual.jsonl")
+ENTRADA = os.path.join(DIR_SCRAPPER, "manual")
+SALIDA = os.path.join(DIR_CHUNKS, "chunks_manual.jsonl")
 
 # Secciones glosario: cada fila de su tabla va en un chunk propio,
 # porque cada fila responde sola a "¿qué es X?". Clave: (doc_id, sección).
@@ -72,9 +68,10 @@ def chunks_de_documento(ruta_md: str, capitulos: dict) -> list:
         ruta, seccion = " > ".join(titulos), titulos[-1]
         glosario = (doc_id, seccion) in GLOSARIOS
 
-        bloques = [trozo for b in extraer_bloques(s["lineas"])
-                   for trozo in dividir_bloque(b, MAX_CARACTERES, glosario and b["tipo"] == "tabla")]
-        grupos = [[b] for b in bloques] if glosario else empaquetar(bloques, MAX_CARACTERES)
+        # En un glosario cada bloque va solo, y su tabla, una fila por chunk
+        solo = (lambda b: [[t] for t in dividir_bloque(b, MAX_CARACTERES, b["tipo"] == "tabla")]) \
+            if glosario else None
+        grupos = agrupar(extraer_bloques(s["lineas"]), solo)
 
         for parte, grupo in enumerate(grupos, 1):
             texto = "\n\n".join(texto_bloque(b) for b in grupo)
@@ -83,28 +80,12 @@ def chunks_de_documento(ruta_md: str, capitulos: dict) -> list:
 
             chunks.append({
                 **meta_doc,
-                # --- Estructura ---
                 "chunk_id": f"{doc_id}::{len(chunks):03d}::{slug(seccion)}",
-                "h1": titulos[0],
-                "h2": titulos[1] if len(titulos) > 1 else "",
-                "h3": titulos[2] if len(titulos) > 2 else "",
-                "h4": titulos[3] if len(titulos) > 3 else "",
-                "seccion": seccion,
-                "ruta": ruta,
-                "nivel": s["pila"][-1][0],
-                "anchor": slug(seccion),
-                "url_seccion": f"{url}#{slug(seccion)}",
-                "parte": parte,
-                "total_partes": len(grupos),
-                "linea_inicio": grupo[0]["inicio"],
-                "linea_fin": grupo[-1]["fin"],
-                "n_caracteres": len(texto),
-                # --- Tipo de contenido ---
-                "tipo_contenido": tipo_contenido(grupo),
-                "tiene_tabla": bool(tablas),
+                # --- Estructura y tipo de contenido ---
+                **campos_comunes(titulos, ruta, s["pila"][-1][0], grupo, texto,
+                                 parte, len(grupos), url=url, n_titulos=4),
                 "tiene_codigo": any(b["tipo"] == "codigo" for b in grupo),
-                "captions": [b["caption"] for b in grupo if b["caption"]],
-                "columnas_tabla": list(dict.fromkeys(c for t in tablas for c in t["columnas"])),
+                # --- Glosario ---
                 "es_glosario": glosario,
                 "termino": celdas(tablas[0]["lineas"][0])[0] if glosario and tablas else "",
                 # --- Entidades ---
@@ -129,11 +110,8 @@ def main():
         capitulos = {doc: int(n) for n, doc in re.findall(r"^(\d+)\.\s+\[.*?\]\(/manual/([\w\-]+)\)", f.read(), re.M)}
     capitulos["index"] = 0
 
-    ficheros = sorted((f for f in os.listdir(ENTRADA) if f.endswith(".md")),
-                      key=lambda f: capitulos.get(f[:-3], 999))
-    chunks = [c for f in ficheros for c in chunks_de_documento(os.path.join(ENTRADA, f), capitulos)]
-    calcular_keywords(chunks)
-    guardar_jsonl(chunks, SALIDA)
+    ficheros = sorted(ficheros_md(ENTRADA), key=lambda f: capitulos.get(os.path.basename(f)[:-3], 999))
+    procesar(ficheros, lambda f: chunks_de_documento(f, capitulos), SALIDA)
 
 
 if __name__ == "__main__":
