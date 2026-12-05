@@ -28,7 +28,7 @@ import os
 import re
 
 from herramientas_chunks import (
-    DIR_CHUNKS, DIR_SCRAPPER, MAX_CARACTERES, RE_HMS, TIPO_MAQUINA, calcular_keywords, celdas,
+    DIR_CHUNKS, DIR_SCRAPPER, MAX_CARACTERES, TIPO_MAQUINA, calcular_keywords, celdas,
     columna, dividir_bloque, dividir_en_secciones, empaquetar, enlazar_vecinos, extraer_bloques,
     extraer_entidades, ficheros_md, fila, guardar_jsonl, leer_markdown, slug,
     texto_bloque, tipo_contenido,
@@ -86,10 +86,74 @@ RE_PASO = re.compile(r"^(?:(?:Paso|Opción)\s+(\d+)|(\d+)\.\s)", re.I)
 # Enlace del índice: "[h2/0300_0100_0001_0007.md](https://wiki...)"
 RE_ENLACE_MD = re.compile(r"\[([^\]]+\.md)\]\(([^)]+)\)")
 
+# Paso en negrita en vez de cabecera: "**Paso 1: Apague...**" o "**Paso 1.** Consulte..."
+RE_PASO_NEGRITA = re.compile(r"^\*\*((?:Paso|Opción)\s+\d+)[.:]?\s*(.*?)\*\*\s*(.*)$", re.I)
+RE_CABECERA = re.compile(r"^(#{1,6})\s")
+
 
 # ---------------------------------------------------------------------------
 # Bloques propios de la wiki
 # ---------------------------------------------------------------------------
+
+def unir_filas_partidas(lineas: list) -> list:
+    """
+    Una descripción con salto de línea parte la fila de la tabla del índice en dos:
+      '| `1801-2400-0001-0007` | La detección de puerta AMS-HT B es anormal, el '
+      'Hall puede estar suelta o desconectada. | [h2/...md](https://...) |'
+    Se vuelven a unir. Las líneas que se quitan se añaden en blanco al acabar la
+    tabla, para que el resto del fichero conserve sus números de línea.
+    """
+    salida, abierta, blancas = [], False, 0
+    for linea in lineas:
+        if abierta:                                  # continuación de la fila partida
+            salida[-1] = salida[-1].rstrip() + " " + linea.strip()
+            blancas += 1
+        else:
+            if blancas and not linea.strip().startswith("|"):
+                salida += [""] * blancas
+                blancas = 0
+            salida.append(linea)
+        fila_ = salida[-1].strip()
+        abierta = fila_.startswith("|") and not fila_.endswith("|")
+    return salida + [""] * blancas
+
+
+def pasos_a_cabeceras(lineas: list) -> list:
+    """
+    Algunas páginas escriben los pasos en negrita y no como '### Paso 1. ...'.
+    Se convierten en cabeceras un nivel por debajo de la sección que los contiene,
+    para que cada paso vaya en su chunk con su número, como en el resto de páginas.
+      '**Paso 1: Apague la impresora**'  -> '#### Paso 1. Apague la impresora'
+      '**Paso 1.** Consulte la guía...'  -> '#### Paso 1' + 'Consulte la guía...'
+
+    Se mantiene el nº de líneas, para que linea_inicio/linea_fin sigan siendo las del fichero.
+    """
+    salida, nivel_seccion, nivel_paso, en_codigo, comer_blanca = [], 0, None, False, False
+    for linea in lineas:
+        if comer_blanca and not linea.strip():      # su sitio lo ocupa el texto del paso
+            comer_blanca = False
+            continue
+        comer_blanca = False
+        if linea.strip().startswith("```"):
+            en_codigo = not en_codigo
+        cab = None if en_codigo else RE_CABECERA.match(linea)
+        m = None if en_codigo else RE_PASO_NEGRITA.match(linea.strip())
+        if cab:
+            nivel = len(cab.group(1))
+            if nivel_paso is None or nivel < nivel_paso:   # una cabecera de verdad cierra los pasos
+                nivel_seccion, nivel_paso = nivel, None
+            salida.append(linea)
+        elif m:
+            nivel_paso = nivel_paso or min(nivel_seccion + 1, 6)
+            paso, titulo, resto = m.groups()
+            salida.append("#" * nivel_paso + " " + (f"{paso}. {titulo}" if titulo else paso))
+            if resto:
+                salida.append(resto)
+                comer_blanca = True
+        else:
+            salida.append(linea)
+    return salida
+
 
 def limpiar(lineas: list) -> list:
     """Quita los restos de Docling de las líneas (num, texto) de una sección."""
@@ -127,6 +191,8 @@ def agrupar(bloques: list) -> list:
         if enlaces:
             grupos += empaquetar(pendientes, MAX_CARACTERES) if pendientes else []
             filas = dividir_bloque(b, MAX_CARACTERES, una_por_trozo=True)
+            # Si una fila no cupiera se partiría en varios trozos y los enlaces se desalinearían
+            assert len(filas) == len(enlaces), "fila del índice más larga que MAX_CARACTERES"
             grupos += [[{**f, "incidencia": e}] for f, e in zip(filas, enlaces)]
             pendientes = []
         else:
@@ -158,7 +224,8 @@ def chunks_de_pagina(ruta_md: str) -> list:
     doc_id = os.path.relpath(ruta_md, ENTRADA)[:-3].replace(os.sep, "/")
     impresora_dir = doc_id.split("/")[0]
     es_indice = os.path.basename(ruta_md) == "index.md"
-    secciones = dividir_en_secciones(contenido.splitlines()[offset:], offset)
+    secciones = dividir_en_secciones(
+        pasos_a_cabeceras(unir_filas_partidas(contenido.splitlines()[offset:])), offset)
     url = front.get("url", "")
     titulo = front.get("titulo", doc_id)
     m = RE_TITULO_HMS.match(titulo)
@@ -205,6 +272,11 @@ def chunks_de_pagina(ruta_md: str) -> list:
             # "(parte 6/1802)" en una fila del índice no dice nada: solo en las incidencias
             sufijo = f" (parte {parte}/{len(grupos)})" if len(grupos) > 1 and not incidencia else ""
             enlace = RE_ENLACE_MD.search(incidencia)
+            # Solo se enlaza a la página si está scrapeada (el índice también apunta a
+            # páginas de otros modelos: h2, x1, ams...)
+            pagina = enlace.group(1)[:-3] if enlace else ""
+            if not os.path.exists(os.path.join(ENTRADA, impresora_dir, pagina + ".md")):
+                pagina = ""
             alarma = columna(grupo[0], "Código")[0] if incidencia else ""
 
             # El texto lleva la impresora delante: en el índice la ruta no la nombra en cada fila
@@ -239,7 +311,8 @@ def chunks_de_pagina(ruta_md: str) -> list:
                 "es_fila_alarma": bool(incidencia),
                 "alarma": alarma,
                 "url_incidencia": enlace.group(2) if enlace else "",
-                "doc_id_incidencia": f"{impresora_dir}/{enlace.group(1)[:-3]}" if enlace else "",
+                "modelo_wiki_incidencia": enlace.group(1).split("/")[0] if enlace else "",
+                "doc_id_incidencia": f"{impresora_dir}/{pagina}" if pagina else "",
                 # --- Entidades ---
                 **ent,
                 # --- Texto ---

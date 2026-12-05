@@ -1,5 +1,6 @@
 """
-Herramientas comunes del chunking (las usan chunks_manual.py y chunking_documentos.py).
+Herramientas comunes del chunking (las usan chunks_manual, chunks_documentos,
+chunks_partes y chunks_wiki).
 
   - Lectura del markdown del scrapper (frontmatter + contenido).
   - Secciones por cabeceras y bloques (párrafo, lista, tabla, código).
@@ -22,6 +23,10 @@ from collections import Counter
 # ---------------------------------------------------------------------------
 # Configuración
 # ---------------------------------------------------------------------------
+
+RAIZ = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DIR_SCRAPPER = os.path.join(RAIZ, "datos", "scrapper")
+DIR_CHUNKS = os.path.join(RAIZ, "datos", "chunks")
 
 MAX_CARACTERES = 1500
 MAX_CAPTION = 300   # un párrafo de hasta este tamaño antes de una tabla/código es su "caption"
@@ -124,14 +129,30 @@ def leer_markdown(ruta_md: str) -> tuple:
     """
     Devuelve (contenido, front, offset):
       - front:  frontmatter YAML plano (clave: "valor"), leído con regex, sin PyYAML.
+                Las listas (["a", "b"]) se devuelven como list.
       - offset: nº de líneas del frontmatter, para que los números de línea sean los del fichero.
     """
     with open(ruta_md, encoding="utf-8") as f:
         contenido = f.read()
     m = re.match(r"^---\n(.*?)\n---\n", contenido, re.S)
-    front = dict(re.findall(r'^(\w+):\s*"?(.*?)"?\s*$', m.group(1), re.M)) if m else {}
+    front = {}
+    for clave, valor in (re.findall(r"^(\w+):\s*(.*?)\s*$", m.group(1), re.M) if m else []):
+        if valor.startswith("["):                    # lista JSON: codigos_hms, imagenes (wiki)
+            try:
+                front[clave] = json.loads(valor)
+                continue
+            except json.JSONDecodeError:
+                pass
+        front[clave] = valor[1:-1] if len(valor) > 1 and valor[0] == valor[-1] == '"' else valor
     offset = m.group(0).count("\n") if m else 0
     return contenido, front, offset
+
+
+def ficheros_md(carpeta: str, recursivo: bool = False) -> list:
+    """Rutas de los .md de una carpeta (y sus subcarpetas si recursivo=True)."""
+    if not recursivo:
+        return [os.path.join(carpeta, f) for f in os.listdir(carpeta) if f.endswith(".md")]
+    return [os.path.join(d, f) for d, _, fs in os.walk(carpeta) for f in fs if f.endswith(".md")]
 
 
 # ---------------------------------------------------------------------------
