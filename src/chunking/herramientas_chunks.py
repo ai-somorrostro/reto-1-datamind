@@ -8,8 +8,6 @@ chunks_partes y chunks_wiki).
   - Entidades del dominio (regex) y tipo de contenido.
   - Keywords (TF-IDF sobre todos los chunks).
   - Vecinos (prev/next) y guardado en JSONL.
-
-No se ejecuta solo: se importa.
 """
 
 import json

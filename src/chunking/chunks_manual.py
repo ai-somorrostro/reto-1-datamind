@@ -1,7 +1,4 @@
 """
-Chunking del manual de la planta (datos/scrapper/manual/*.md) con metadata,
-para indexarlo en un vector store (RAG).
-
 Pasos:
   1. Leer el frontmatter de cada markdown (url, título, revisión...).
   2. Partir el documento en secciones por cabeceras (#, ##, ###, ####).
