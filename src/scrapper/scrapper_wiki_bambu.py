@@ -176,7 +176,7 @@ def transformar(url, html, impresora, cods):
                                   format=InputFormat.HTML,
                                   name=f"{ruta_md(impresora, url).stem}.html"
                                   ).document.export_to_markdown()
-    lista = "\n".join(f"- `{formato_hms(c['ecode'])}`: {c['intro']}" for c in cods)
+    lista = "\n".join(f"- `{formato_hms(c['ecode'])}`: {una_linea(c['intro'])}" for c in cods)
     meta = {
         "url": url,
         "titulo": titulo,
@@ -191,10 +191,15 @@ def transformar(url, html, impresora, cods):
     return meta, f"{md}\n\n## Códigos HMS de esta incidencia\n\n{lista}"
 
 
+def una_linea(texto):
+    """Algunas descripciones de la wiki traen saltos de línea: partirían la fila de la tabla."""
+    return " ".join(texto.split())
+
+
 def guardar_indice(impresora, registros):
     """index.md: tabla de todos los códigos HMS de la impresora con su descripción corta."""
     filas = "\n".join(
-        f"| `{formato_hms(r['ecode'])}` | {r['intro'].replace('|', '/')} | "
+        f"| `{formato_hms(r['ecode'])}` | {una_linea(r['intro']).replace('|', '/')} | "
         f"[{ruta_md(impresora, url_es(r['wiki'])).relative_to(DIR_SALIDA / impresora.replace(' ', '_')).as_posix()}]"
         f"({url_es(r['wiki'])}) |"
         for r in registros if r.get("wiki"))
