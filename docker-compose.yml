@@ -153,6 +153,44 @@ services:
       postgres:
         condition: service_healthy
 
+  # ----------------------------------------------------------------------------
+  # 8. SERVIDOR LLM (vLLM, API compatible con OpenAI en http://localhost:8000/v1)
+  #    Lo usa generar_preguntas.py (preguntas del benchmark) y, más adelante, el RAG.
+  #    Arranca con el resto en "docker compose up -d".
+  #    Necesita GPU NVIDIA y el NVIDIA Container Toolkit instalado en la máquina.
+  #    Reserva VLLM_GPU_MEMORIA de la VRAM (0.5 = 20 GB de la A800): el resto
+  #    queda libre para los modelos de embedding del benchmark.
+  #    La primera vez descarga el modelo (~10 GB) y tarda varios minutos en estar "healthy".
+  # ----------------------------------------------------------------------------
+  vllm:
+    image: docker.io/vllm/vllm-openai:v0.11.0
+    container_name: nf-vllm
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    command: >
+      --model ${LLM_MODELO:-Qwen/Qwen3-14B-AWQ}
+      --max-model-len 4096
+      --gpu-memory-utilization ${VLLM_GPU_MEMORIA:-0.5}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    ipc: host
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8000/health\")'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 900s   # margen para la primera descarga del modelo
+
 # ==============================================================================
 # VOLÚMENES PERSISTENTES
 # ==============================================================================
@@ -161,3 +199,4 @@ volumes:
   pg_data:
   prefect_data:
   uv_venv:
+  hf_cache:
