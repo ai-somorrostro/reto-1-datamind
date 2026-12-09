@@ -61,7 +61,7 @@ MODELOS_BENCHMARK = [
     "minilm-baseline", "mpnet-multilingual",                 
     "e5-small", "e5-base", "granite-278m", "embeddinggemma", 
     "bge-m3", "qwen3-0.6b", "nemotron3-1b",                  
-    "octen-4b",                                              
+    "octen-4b", "nemotron3.5-8b",
 ]
 
 TOP_K = 10           # se recuperan 10 para el MRR; el recall se mira en 1, 3 y 5

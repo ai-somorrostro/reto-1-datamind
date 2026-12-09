@@ -1,8 +1,3 @@
-# ==============================================================================
-# INFRAESTRUCTURA E INGESTA DE DATOS - PROYECTO SMARTEK (RETO 1)
-# Stack: Apache Kafka (KRaft) + Kafka UI + PostgreSQL 16 + Ingesta + Prefect 3
-# ==============================================================================
-
 services:
   # ----------------------------------------------------------------------------
   # 1. BROKER DE MENSAJERÍA EN TIEMPO REAL (Apache Kafka en modo KRaft)
@@ -153,23 +148,15 @@ services:
       postgres:
         condition: service_healthy
 
-  # ----------------------------------------------------------------------------
-  # 8. SERVIDOR LLM (vLLM, API compatible con OpenAI en http://localhost:8000/v1)
-  #    Lo usa generar_preguntas.py (preguntas del benchmark) y, más adelante, el RAG.
-  #    Arranca con el resto en "docker compose up -d".
-  #    Necesita GPU NVIDIA y el NVIDIA Container Toolkit instalado en la máquina.
-  #    Reserva VLLM_GPU_MEMORIA de la VRAM (0.5 = 20 GB de la A800): el resto
-  #    queda libre para los modelos de embedding del benchmark.
-  #    La primera vez descarga el modelo (~10 GB) y tarda varios minutos en estar "healthy".
-  # ----------------------------------------------------------------------------
+
   vllm:
-    image: docker.io/vllm/vllm-openai:v0.11.0
+    image: docker.io/vllm/vllm-openai:v0.34.0   # 0.32+ para los LLMs del benchmark del chat
     container_name: nf-vllm
     restart: unless-stopped
     ports:
       - "8000:8000"
     command: >
-      --model ${LLM_MODELO:-Qwen/Qwen3-14B-AWQ}
+      --model ${LLM_MODELO:-turintech/Nemotron-3.5-Bolt-E4B-Artemis-W4A16}
       --max-model-len 4096
       --gpu-memory-utilization ${VLLM_GPU_MEMORIA:-0.5}
     environment:
