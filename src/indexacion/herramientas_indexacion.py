@@ -100,6 +100,8 @@ MODELOS = {
     # Modelo "gated": hay que aceptar la licencia en HF y tener un token (HF_TOKEN)
     "embeddinggemma": {"hf": "google/embeddinggemma-300m",
                        "doc": "title: none | text: ", "consulta": "task: search result | query: "},
+    "nemotron3.5-8b": {"hf": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+                       "doc": "passage: ", "consulta": "query: ", "bf16": True},
 }
 
 
