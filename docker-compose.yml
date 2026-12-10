@@ -151,14 +151,14 @@ services:
 
 
   vllm:
-    image: docker.io/vllm/vllm-openai:v0.34.0   # 0.32+ para los LLMs del benchmark del chat
+    image: docker.io/vllm/vllm-openai:v0.34.0  
     container_name: nf-vllm
     restart: unless-stopped
     ports:
       - "8000:8000"
     command: >
       --model ${LLM_MODELO:-turintech/Nemotron-3.5-Bolt-E4B-Artemis-W4A16}
-      --max-model-len 4096
+      --max-model-len ${VLLM_MAX_LEN:-16384}
       --gpu-memory-utilization ${VLLM_GPU_MEMORIA:-0.5}
     environment:
       HF_TOKEN: ${HF_TOKEN:-}

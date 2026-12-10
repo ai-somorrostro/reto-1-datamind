@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DataMind · Asistente de la planta</title>
+<title>SmartIA · DataMind</title>
 <style>
   :root {
     --fondo: #f4f5f7;
@@ -41,10 +41,48 @@
     display: flex; align-items: center; gap: 12px;
   }
   header h1 { font-size: 17px; margin: 0; }
-  header .info { color: var(--suave); font-size: 12.5px; margin-left: auto; text-align: right; }
   .logo {
     width: 32px; height: 32px; border-radius: 8px; background: var(--acento); color: #fff;
     display: grid; place-items: center; font-weight: 700;
+  }
+  .menu {
+    display: none; font: inherit; font-size: 18px; line-height: 1; padding: 6px 9px; border-radius: 8px;
+    background: none; color: var(--texto); border: 1px solid var(--borde); cursor: pointer;
+  }
+  .app { flex: 1; display: flex; min-height: 0; }
+  .lateral {
+    width: 260px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px;
+    background: var(--panel); border-right: 1px solid var(--borde);
+  }
+  .nueva {
+    font: inherit; font-weight: 600; padding: 9px 12px; border-radius: 10px; cursor: pointer;
+    background: var(--acento-suave); color: var(--acento); border: 1px solid transparent; text-align: left;
+  }
+  .nueva:hover { border-color: var(--acento); }
+  .lateral h3 { margin: 6px 4px 0; font-size: 12px; font-weight: 600; color: var(--suave); text-transform: uppercase; letter-spacing: .04em; }
+  #conversaciones { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+  #conversaciones li {
+    display: flex; align-items: center; gap: 4px; padding: 7px 8px; border-radius: 8px;
+    cursor: pointer; font-size: 14px;
+  }
+  #conversaciones li:hover { background: var(--fondo); }
+  #conversaciones li.activa { background: var(--acento-suave); color: var(--acento); }
+  #conversaciones .titulo { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #conversaciones .borrar {
+    font: inherit; border: 0; background: none; color: var(--suave); cursor: pointer;
+    padding: 0 4px; border-radius: 4px; visibility: hidden;
+  }
+  #conversaciones li:hover .borrar, #conversaciones li.activa .borrar { visibility: visible; }
+  #conversaciones .borrar:hover { color: var(--error); }
+  .vacio { color: var(--suave); font-size: 13px; padding: 4px; }
+  .columna { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  @media (max-width: 760px) {
+    .menu { display: block; }
+    .lateral {
+      position: fixed; top: 0; bottom: 0; left: 0; z-index: 5; box-shadow: 0 0 24px rgba(0,0,0,.25);
+      transform: translateX(-100%); transition: transform .2s;
+    }
+    .lateral.abierta { transform: none; }
   }
   main { flex: 1; overflow-y: auto; }
   #mensajes { max-width: 860px; margin: 0 auto; padding: 24px 16px 8px; }
@@ -60,10 +98,24 @@
   .burbuja ul, .burbuja ol { margin: 4px 0 8px; padding-left: 22px; }
   .burbuja code { background: var(--acento-suave); padding: 1px 5px; border-radius: 4px; font-size: 13.5px; }
   .burbuja a { color: var(--acento); }
+  .terminal {
+    margin: 6px 0 10px; padding: 12px 14px; border-radius: 8px; overflow-x: auto;
+    background: #0d1117; color: #d1d7e0; border: 1px solid #30363d;
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    white-space: pre; overflow-wrap: normal;
+  }
+  .burbuja .terminal code { background: none; padding: 0; font: inherit; color: inherit; }
+  .tabla { overflow-x: auto; margin: 6px 0 10px; border: 1px solid var(--borde); border-radius: 8px; }
+  .tabla table { border-collapse: collapse; width: 100%; font-size: 14px; overflow-wrap: normal; }
+  .tabla th, .tabla td { padding: 7px 12px; border-bottom: 1px solid var(--borde); text-align: left; white-space: nowrap; }
+  .tabla th { background: var(--acento-suave); font-weight: 600; }
+  .tabla tbody tr:last-child td { border-bottom: 0; }
+  .tabla tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--fondo) 60%, transparent); }
   .cita {
     display: inline-block; min-width: 18px; padding: 0 5px; margin: 0 1px; border-radius: 9px;
     background: var(--acento-suave); color: var(--acento); font-size: 11.5px; font-weight: 600;
     text-align: center; text-decoration: none; vertical-align: 2px; cursor: pointer;
+    user-select: none; -webkit-user-select: none;   /* al copiar la respuesta no se llevan los números */
   }
   .imagen {
     display: block; margin: 10px 0; max-width: 100%; max-height: 380px; border-radius: 8px;
@@ -114,18 +166,26 @@
 </head>
 <body>
 <header>
-  <div class="logo">DM</div>
-  <h1>Asistente de la planta</h1>
-  <div class="info" id="info"></div>
+  <button class="menu" id="menu" type="button" title="Conversaciones">☰</button>
+  <div class="logo">SMT</div>
+  <h1>SmartIA</h1>
 </header>
 
+<div class="app">
+<aside class="lateral" id="lateral">
+  <button class="nueva" id="nueva" type="button">＋ Nueva conversación</button>
+  <h3>Conversaciones</h3>
+  <ul id="conversaciones"></ul>
+</aside>
+
+<div class="columna">
 <main id="scroll">
   <div id="mensajes">
     <div class="bienvenida" id="bienvenida">
       <h2>¿En qué te ayudo?</h2>
       <div>Pregunta sobre las máquinas, los códigos de alarma o los procedimientos de la planta.</div>
       <div class="sugerencias">
-        <button type="button">¿Qué significa el código 0300-0900-0002-0002 y qué hay que hacer?</button>
+        <button type="button">¿Qué significa el código 0300-0100-0001-000E y qué tengo que hacer?</button>
         <button type="button">¿Qué hago si la fuente de alimentación de la H2D no coincide con la tensión?</button>
         <button type="button">¿Qué procedimiento hay que seguir para cambiar una bobina?</button>
       </div>
@@ -139,6 +199,8 @@
     <button class="enviar" id="enviar" type="submit">Enviar</button>
   </form>
 </footer>
+</div>
+</div>
 
 <div id="visor"><img alt=""></div>
 
@@ -148,6 +210,7 @@ const $scroll = document.getElementById("scroll");
 const $entrada = document.getElementById("entrada");
 const $enviar = document.getElementById("enviar");
 const $visor = document.getElementById("visor");
+const $bienvenida = document.getElementById("bienvenida");
 
 // ---------------------------------------------------------------------------
 // Render de la respuesta del LLM: texto escapado + markdown básico + imágenes
@@ -167,7 +230,7 @@ function etiquetaImagen(url, alt) {
 }
 
 function enlace(url, texto) {
-  return `<a href="${url}" target="_blank" rel="noopener noreferrer">${texto}</a>`;
+  return `<a href="${url}" target="_blank" rel="noreferrer">${texto}</a>`;
 }
 
 // Una línea de texto (ya escapada) -> HTML con imágenes, enlaces, citas y formato
@@ -195,13 +258,76 @@ function enLinea(t) {
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => guardados[+i]);
 }
 
+// --- Tablas markdown -------------------------------------------------------
+function celdasTabla(linea) {
+  return linea.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+}
+function esFilaTabla(linea) { return /^\s*\|.*\|\s*$/.test(linea); }
+function esSeparadorTabla(linea) {
+  return esFilaTabla(linea) && celdasTabla(linea).every(c => /^:?-{3,}:?$/.test(c));
+}
+const ES_NUMERO = /^[-+]?[\d.,\s]+\s*(%|€|kW|kWh|W|°C|s|min|h)?$/;
+
+function tablaHtml(filas, separador) {
+  const cab = celdasTabla(filas[0]);
+  const cuerpo = filas.slice(1).map(celdasTabla);
+  // Alineación: la del separador (:--- / :---: / ---:) o, si no la marca, números a la derecha
+  const alin = celdasTabla(separador).map((s, k) => {
+    if (s.startsWith(":") && s.endsWith(":")) return "center";
+    if (s.endsWith(":")) return "right";
+    if (s.startsWith(":")) return "left";
+    const col = cuerpo.map(f => f[k] || "").filter(Boolean);
+    return col.length && col.every(c => ES_NUMERO.test(c)) ? "right" : "";
+  });
+  const celda = (tag, txt, k) =>
+    `<${tag}${alin[k] ? ` style="text-align:${alin[k]}"` : ""}>${enLinea(txt || "")}</${tag}>`;
+  return `<div class="tabla"><table><thead><tr>${cab.map((c, k) => celda("th", c, k)).join("")}</tr></thead>` +
+    `<tbody>${cuerpo.map(f => `<tr>${cab.map((_, k) => celda("td", f[k], k)).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+// --- Bloques de código (texto ya escapado) ----------------------------------
+function desescapar(t) {
+  return t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+}
+function bloqueTerminal(codigo, lenguaje) {
+  // Si es JSON válido se indenta con 2 espacios, como lo sacaría la terminal
+  const crudo = desescapar(codigo).trim();
+  if (/^json$/i.test(lenguaje) || /^[\[{]/.test(crudo)) {
+    try { codigo = escapar(JSON.stringify(JSON.parse(crudo), null, 2)); } catch (_) { /* se deja tal cual */ }
+  }
+  return `<pre class="terminal"><code>${codigo}</code></pre>`;
+}
+
 function renderizar(texto) {
   const lineas = escapar(texto.trim()).split("\n");
   let html = "", lista = null, parrafo = [];
   const cerrarParrafo = () => { if (parrafo.length) { html += `<p>${parrafo.join("<br>")}</p>`; parrafo = []; } };
   const cerrarLista = () => { if (lista) { html += `</${lista}>`; lista = null; } };
 
-  for (const linea of lineas) {
+  for (let i = 0; i < lineas.length; i++) {
+    const linea = lineas[i];
+    // Bloque de código ```lenguaje ... ``` -> recuadro tipo terminal (sin mostrar las ```)
+    const valla = linea.match(/^\s*```\s*([\w+-]*)\s*$/);
+    if (valla) {
+      cerrarParrafo(); cerrarLista();
+      const codigo = [];
+      let j = i + 1;
+      while (j < lineas.length && !/^\s*```\s*$/.test(lineas[j])) codigo.push(lineas[j++]);
+      html += bloqueTerminal(codigo.join("\n"), valla[1]);
+      i = j;                       // salta la ``` de cierre (o llega al final si no la hay)
+      continue;
+    }
+    // Tabla markdown: fila de cabecera | a | b | seguida de |---|---|
+    if (esFilaTabla(linea) && i + 1 < lineas.length && esSeparadorTabla(lineas[i + 1])) {
+      cerrarParrafo(); cerrarLista();
+      const filas = [linea];
+      let j = i + 2;
+      while (j < lineas.length && esFilaTabla(lineas[j])) filas.push(lineas[j++]);
+      html += tablaHtml(filas, lineas[i + 1]);
+      i = j - 1;
+      continue;
+    }
     const vineta = linea.match(/^\s*[-*•]\s+(.*)$/);
     const numero = linea.match(/^\s*\d+[.)]\s+(.*)$/);
     if (vineta || numero) {
@@ -224,7 +350,7 @@ function renderizar(texto) {
 // Si la imagen no carga (URL cortada por el LLM, sin red...), se deja el enlace
 function imagenRota(img) {
   const a = document.createElement("a");
-  a.href = img.src; a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.href = img.src; a.target = "_blank"; a.rel = "noreferrer";
   a.textContent = "🖼 " + decodeURI(img.src.split("/").pop());
   img.replaceWith(a);
 }
@@ -236,7 +362,7 @@ function imagenRota(img) {
 function abajo() { $scroll.scrollTop = $scroll.scrollHeight; }
 
 function añadir(rol, html) {
-  document.getElementById("bienvenida")?.remove();
+  $bienvenida.remove();
   const msg = document.createElement("div");
   msg.className = `msg ${rol}`;
   msg.innerHTML = `<div class="burbuja">${html}</div>`;
@@ -262,7 +388,92 @@ function htmlGaleria(imagenes) {
   return `<div class="galeria">${urls.map(u => etiquetaImagen(escapar(u))).join("")}</div>`;
 }
 
+function htmlRespuesta(d) {
+  return renderizar(d.respuesta) + htmlGaleria(d.imagenes) + htmlFuentes(d.fuentes) +
+    `<div class="meta">${escapar(String(d.segundos))} s</div>`;
+}
+
+function pintarRespuesta(burbuja, d) {
+  burbuja.innerHTML = htmlRespuesta(d);
+  burbuja.querySelectorAll("img.imagen").forEach(img => img.addEventListener("load", abajo, { once: true }));
+}
+
+// ---------------------------------------------------------------------------
+// Conversaciones guardadas en el navegador (localStorage)
+//   [{id, titulo, actualizada, mensajes: [{rol: "usuario", texto} | {rol: "asistente", texto, datos}]}]
+// Al servidor solo van los últimos mensajes (rol + texto) como historial.
+// ---------------------------------------------------------------------------
+
+const CLAVE = "smartia.conversaciones";
+const MAX_CONVERSACIONES = 50;
+const MAX_HISTORIAL = 6;          // mensajes previos que se mandan con cada pregunta
+
+let conversaciones = cargarConversaciones();
+let actual = null;                // id de la conversación abierta (null = nueva, aún sin mensajes)
+
+function cargarConversaciones() {
+  try { return JSON.parse(localStorage.getItem(CLAVE)) || []; } catch (_) { return []; }
+}
+
+function guardarConversaciones() {
+  conversaciones.sort((a, b) => b.actualizada - a.actualizada);
+  conversaciones = conversaciones.slice(0, MAX_CONVERSACIONES);
+  // Si no cabe (cuota del navegador), se van quitando las más antiguas
+  while (true) {
+    try { localStorage.setItem(CLAVE, JSON.stringify(conversaciones)); return; }
+    catch (_) { if (conversaciones.length <= 1) return; conversaciones.pop(); }
+  }
+}
+
+function buscar(id) { return conversaciones.find(c => c.id === id); }
+
+function pintarLista() {
+  const $lista = document.getElementById("conversaciones");
+  if (!conversaciones.length) { $lista.innerHTML = `<li class="vacio">Aún no hay conversaciones</li>`; return; }
+  $lista.innerHTML = conversaciones.map(c =>
+    `<li data-id="${escapar(c.id)}" class="${c.id === actual ? "activa" : ""}" title="${escapar(c.titulo)}">` +
+    `<span class="titulo">${escapar(c.titulo)}</span>` +
+    `<button class="borrar" type="button" title="Borrar conversación">✕</button></li>`).join("");
+}
+
+function abrir(id) {
+  actual = id;
+  $mensajes.innerHTML = "";
+  const conv = id && buscar(id);
+  if (!conv || !conv.mensajes.length) {
+    $mensajes.appendChild($bienvenida);
+  } else {
+    for (const m of conv.mensajes) {
+      if (m.rol === "usuario") añadir("usuario", escapar(m.texto));
+      else pintarRespuesta(añadir("asistente", ""), m.datos || { respuesta: m.texto });
+    }
+  }
+  pintarLista();
+  document.getElementById("lateral").classList.remove("abierta");
+  $entrada.focus();
+  abajo();
+}
+
+function nuevaConversacion() { abrir(null); }
+
+function borrar(id) {
+  const conv = buscar(id);
+  if (!conv || !confirm(`¿Borrar la conversación "${conv.titulo}"?`)) return;
+  conversaciones = conversaciones.filter(c => c.id !== id);
+  guardarConversaciones();
+  if (actual === id) abrir(null); else pintarLista();
+}
+
 async function preguntar(pregunta) {
+  // La conversación se crea con la primera pregunta (título = la pregunta)
+  if (!actual || !buscar(actual)) {
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    conversaciones.unshift({ id, titulo: pregunta.slice(0, 80), actualizada: Date.now(), mensajes: [] });
+    actual = id;
+  }
+  const conv = buscar(actual);
+  const historial = conv.mensajes.slice(-MAX_HISTORIAL).map(m => ({ rol: m.rol, texto: m.texto }));
+
   añadir("usuario", escapar(pregunta));
   const burbuja = añadir("asistente", `<div class="escribiendo"><span></span><span></span><span></span></div>`);
   $enviar.disabled = true;
@@ -271,14 +482,19 @@ async function preguntar(pregunta) {
     const r = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pregunta }),
+      body: JSON.stringify({ pregunta, historial }),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
-    burbuja.innerHTML = renderizar(d.respuesta) + htmlGaleria(d.imagenes) + htmlFuentes(d.fuentes) +
-      `<div class="meta">${escapar(String(d.segundos))} s</div>`;
-    burbuja.querySelectorAll("img.imagen").forEach(img => img.addEventListener("load", abajo, { once: true }));
+    // Se guarda en la conversación donde se preguntó, aunque ya se haya cambiado a otra
+    conv.mensajes.push({ rol: "usuario", texto: pregunta },
+                       { rol: "asistente", texto: d.respuesta, datos: d });
+    conv.actualizada = Date.now();
+    if (buscar(conv.id)) { guardarConversaciones(); pintarLista(); }   // si se borró mientras esperaba, no
+    pintarRespuesta(burbuja, d);
   } catch (e) {
+    // Una conversación que no ha llegado a tener respuesta no se queda en la lista
+    if (!conv.mensajes.length) conversaciones = conversaciones.filter(c => c !== conv);
     burbuja.innerHTML = `<span class="error">${escapar(e.message || "No se pudo contactar con el servidor")}</span>`;
   } finally {
     $enviar.disabled = false;
@@ -312,6 +528,24 @@ $entrada.addEventListener("input", ajustarAltura);
 document.querySelectorAll(".sugerencias button").forEach(b =>
   b.addEventListener("click", () => preguntar(b.textContent)));
 
+document.getElementById("nueva").addEventListener("click", nuevaConversacion);
+document.getElementById("menu").addEventListener("click", () =>
+  document.getElementById("lateral").classList.toggle("abierta"));
+document.getElementById("conversaciones").addEventListener("click", e => {
+  const li = e.target.closest("li[data-id]");
+  if (!li) return;
+  if (e.target.closest(".borrar")) borrar(li.dataset.id);
+  else if (li.dataset.id !== actual) abrir(li.dataset.id);
+});
+// Otra pestaña ha cambiado las conversaciones: se recarga la lista
+window.addEventListener("storage", e => {
+  if (e.key !== CLAVE) return;
+  conversaciones = cargarConversaciones();
+  if (actual && !buscar(actual)) abrir(null); else pintarLista();
+});
+
+abrir(conversaciones[0]?.id || null);   // al entrar se abre la última conversación
+
 $mensajes.addEventListener("click", e => {
   // Clic en una imagen: se ve en grande
   if (e.target.matches("img.imagen")) {
@@ -331,9 +565,6 @@ $mensajes.addEventListener("click", e => {
 $visor.addEventListener("click", () => $visor.classList.remove("abierto"));
 document.addEventListener("keydown", e => { if (e.key === "Escape") $visor.classList.remove("abierto"); });
 
-fetch("/api/info").then(r => r.json()).then(d => {
-  document.getElementById("info").textContent = `LLM: ${d.modelo.split("/").pop()} · embedding: ${d.embedding}`;
-}).catch(() => {});
 </script>
 </body>
 </html>
