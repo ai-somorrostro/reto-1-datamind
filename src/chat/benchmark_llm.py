@@ -14,21 +14,6 @@ Pasos (se puede cortar y relanzar: cada paso se salta lo que ya está hecho):
      salió la pregunta, fidelidad frente a los fragmentos y si está en español.
   4. Deja vLLM otra vez con el modelo del .env.
 
-Diferencias con g5:
-  - Preguntas sin respuesta de verdad (no "el chunk no salió en el top-k").
-  - Un juez que no está entre los modelos evaluados.
-  - Se mide el coste: latencia, tokens/s y memoria de los pesos (Tabla C).
-  - Los modelos van en BF16 en vLLM (g5 usó GGUF cuantizados en llama.cpp).
-
-Salida (datos/benchmark/llm/):
-  - contextos.jsonl:     por pregunta, los chunks recuperados y si está el correcto.
-  - respuestas.jsonl:    por pregunta y modelo, la respuesta tal como salió + tiempos.
-  - evaluaciones.jsonl:  la nota del juez de cada respuesta.
-  - modelos.json:        memoria de los pesos de cada modelo (del log de vLLM).
-Las tablas las genera generar_tablas_llm.py.
-
-Uso (sin parámetros):
-  uv run python src/chat/benchmark_llm.py
 """
 
 import gc

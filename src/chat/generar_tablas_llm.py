@@ -2,23 +2,6 @@
 Genera las tablas del benchmark de LLMs (como la Tabla B de g5, más la Tabla C de coste)
 a partir de lo que deja benchmark_llm.py en datos/benchmark/llm/.
 
-Tabla B. Calidad (orden del README: primero fidelidad, después corrección):
-  - Corrección media (0-2): nota del juez en las preguntas con respuesta. Si el modelo
-    se abstiene en una pregunta que sí tiene respuesta, cuenta 0.
-  - Corrección con retrieval OK: lo mismo, solo cuando el chunk correcto estaba en el
-    top-5. Si aquí acierta y en general no, el fallo es del retrieval, no del LLM.
-  - Respuestas fieles (%): respuestas (sin contar abstenciones) en las que el juez dice
-    que todo lo que afirma está en los fragmentos.
-  - Abstención correcta: preguntas sin respuesta en las que dice que no aparece.
-  - Falsas abstenciones: dice que no aparece cuando el chunk correcto sí estaba en el top-5.
-  - Formato e idioma (%): en español (juez) y citando un fragmento [n] (sin abstenciones).
-
-Tabla C. Coste: memoria de los pesos, latencia y velocidad de generación.
-
-Además crea revision_manual.csv con 10 respuestas al azar para puntuarlas a mano (el README
-pide validar al menos 10 notas del juez). No se sobrescribe: si ya tiene notas, se usan
-para calcular cuántas coinciden con el juez.
-
 """
 
 import json
