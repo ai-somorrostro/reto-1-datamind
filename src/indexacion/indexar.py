@@ -32,7 +32,9 @@ from herramientas_indexacion import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("indexar")
 
-MODELOS_INDEXAR = ["e5-small"]  # alias de MODELOS en herramientas_indexacion.py
+# de embeddings y el que usa el chat para buscar (EMBEDDING_CHAT en src/chat/herramientas_chat.py):
+# si se cambia aquí, hay que cambiarlo también allí o el chat no verá lo nuevo.
+MODELOS_INDEXAR = ["nemotron3-1b"]
 RECREAR = False                 # True: borra el índice y recalcula todos los embeddings
 BORRAR_HUERFANOS = True         # borra del índice los chunks que ya no están en los JSONL
 
