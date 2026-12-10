@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DataMind · Asistente de la planta</title>
+<style>
+  :root {
+    --fondo: #f4f5f7;
+    --panel: #ffffff;
+    --texto: #1d2330;
+    --suave: #6b7385;
+    --borde: #e2e5ea;
+    --acento: #1f6feb;
+    --acento-suave: #e8f0fe;
+    --usuario: #1f6feb;
+    --error: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fondo: #12151b;
+      --panel: #1b1f27;
+      --texto: #e6e8ec;
+      --suave: #9aa2b1;
+      --borde: #2b313c;
+      --acento: #5b9bff;
+      --acento-suave: #1e2a3f;
+      --usuario: #2f6fdc;
+      --error: #ff6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--fondo); color: var(--texto);
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--borde);
+    display: flex; align-items: center; gap: 12px;
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header .info { color: var(--suave); font-size: 12.5px; margin-left: auto; text-align: right; }
+  .logo {
+    width: 32px; height: 32px; border-radius: 8px; background: var(--acento); color: #fff;
+    display: grid; place-items: center; font-weight: 700;
+  }
+  main { flex: 1; overflow-y: auto; }
+  #mensajes { max-width: 860px; margin: 0 auto; padding: 24px 16px 8px; }
+  .msg { display: flex; margin: 0 0 18px; }
+  .msg.usuario { justify-content: flex-end; }
+  .burbuja {
+    max-width: 85%; padding: 12px 16px; border-radius: 14px; background: var(--panel);
+    border: 1px solid var(--borde); overflow-wrap: anywhere;
+  }
+  .usuario .burbuja { background: var(--usuario); color: #fff; border-color: transparent; white-space: pre-wrap; }
+  .burbuja p { margin: 0 0 8px; }
+  .burbuja p:last-child { margin-bottom: 0; }
+  .burbuja ul, .burbuja ol { margin: 4px 0 8px; padding-left: 22px; }
+  .burbuja code { background: var(--acento-suave); padding: 1px 5px; border-radius: 4px; font-size: 13.5px; }
+  .burbuja a { color: var(--acento); }
+  .cita {
+    display: inline-block; min-width: 18px; padding: 0 5px; margin: 0 1px; border-radius: 9px;
+    background: var(--acento-suave); color: var(--acento); font-size: 11.5px; font-weight: 600;
+    text-align: center; text-decoration: none; vertical-align: 2px; cursor: pointer;
+  }
+  .imagen {
+    display: block; margin: 10px 0; max-width: 100%; max-height: 380px; border-radius: 8px;
+    border: 1px solid var(--borde); background: #fff; cursor: zoom-in;
+  }
+  .galeria { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+  .galeria .imagen { margin: 0; max-height: 220px; max-width: calc(50% - 5px); }
+  .fuentes { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--borde); font-size: 13px; }
+  .fuentes summary { cursor: pointer; color: var(--suave); }
+  .fuentes ol { margin: 6px 0 0; padding-left: 22px; color: var(--suave); }
+  .fuentes li.resaltada { color: var(--texto); font-weight: 600; }
+  .meta { color: var(--suave); font-size: 12px; margin-top: 6px; }
+  .error { color: var(--error); }
+  .escribiendo span {
+    display: inline-block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%;
+    background: var(--suave); animation: salto 1.2s infinite ease-in-out;
+  }
+  .escribiendo span:nth-child(2) { animation-delay: .15s; }
+  .escribiendo span:nth-child(3) { animation-delay: .3s; }
+  @keyframes salto { 0%, 80%, 100% { opacity: .3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-4px); } }
+  .bienvenida { text-align: center; color: var(--suave); padding: 40px 10px 10px; }
+  .bienvenida h2 { color: var(--texto); font-size: 22px; margin: 0 0 6px; }
+  .sugerencias { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
+  .sugerencias button {
+    font: inherit; font-size: 13.5px; padding: 8px 12px; border-radius: 18px; cursor: pointer;
+    background: var(--panel); color: var(--texto); border: 1px solid var(--borde);
+  }
+  .sugerencias button:hover { border-color: var(--acento); color: var(--acento); }
+  footer { background: var(--panel); border-top: 1px solid var(--borde); padding: 12px 16px; }
+  form { max-width: 860px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  textarea {
+    flex: 1; resize: none; font: inherit; color: var(--texto); background: var(--fondo);
+    border: 1px solid var(--borde); border-radius: 12px; padding: 10px 14px; max-height: 160px;
+  }
+  textarea:focus { outline: 2px solid var(--acento); outline-offset: -1px; }
+  button.enviar {
+    font: inherit; font-weight: 600; padding: 10px 18px; border-radius: 12px; border: 0;
+    background: var(--acento); color: #fff; cursor: pointer;
+  }
+  button.enviar:disabled { opacity: .5; cursor: default; }
+  #visor {
+    position: fixed; inset: 0; background: rgba(0,0,0,.82); display: none;
+    align-items: center; justify-content: center; cursor: zoom-out; z-index: 10;
+  }
+  #visor.abierto { display: flex; }
+  #visor img { max-width: 94vw; max-height: 92vh; border-radius: 6px; background: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">DM</div>
+  <h1>Asistente de la planta</h1>
+  <div class="info" id="info"></div>
+</header>
+
+<main id="scroll">
+  <div id="mensajes">
+    <div class="bienvenida" id="bienvenida">
+      <h2>¿En qué te ayudo?</h2>
+      <div>Pregunta sobre las máquinas, los códigos de alarma o los procedimientos de la planta.</div>
+      <div class="sugerencias">
+        <button type="button">¿Qué significa el código 0300-0900-0002-0002 y qué hay que hacer?</button>
+        <button type="button">¿Qué hago si la fuente de alimentación de la H2D no coincide con la tensión?</button>
+        <button type="button">¿Qué procedimiento hay que seguir para cambiar una bobina?</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <form id="formulario">
+    <textarea id="entrada" rows="1" placeholder="Escribe tu pregunta… (Enter para enviar, Shift+Enter para salto de línea)" autofocus></textarea>
+    <button class="enviar" id="enviar" type="submit">Enviar</button>
+  </form>
+</footer>
+
+<div id="visor"><img alt=""></div>
+
+<script>
+const $mensajes = document.getElementById("mensajes");
+const $scroll = document.getElementById("scroll");
+const $entrada = document.getElementById("entrada");
+const $enviar = document.getElementById("enviar");
+const $visor = document.getElementById("visor");
+
+// ---------------------------------------------------------------------------
+// Render de la respuesta del LLM: texto escapado + markdown básico + imágenes
+// ---------------------------------------------------------------------------
+
+const EXT_IMAGEN = /\.(png|jpe?g|gif|webp|svg|bmp|avif)(\?[^\s]*)?$/i;
+
+function escapar(t) {
+  return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function etiquetaImagen(url, alt) {
+  // url y alt ya vienen escapados
+  return `<img class="imagen" src="${url}" alt="${alt || "Imagen"}" loading="lazy" ` +
+         `referrerpolicy="no-referrer" onerror="imagenRota(this)">`;
+}
+
+function enlace(url, texto) {
+  return `<a href="${url}" target="_blank" rel="noopener noreferrer">${texto}</a>`;
+}
+
+// Una línea de texto (ya escapada) -> HTML con imágenes, enlaces, citas y formato
+function enLinea(t) {
+  const guardados = [];
+  const guardar = html => `\u0000${guardados.push(html) - 1}\u0000`;
+
+  // ![alt](url)  -> <img>
+  t = t.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => guardar(etiquetaImagen(url, alt)));
+  // [texto](url) -> <img> si la URL es de imagen, <a> si no
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, txt, url) =>
+    guardar(EXT_IMAGEN.test(url) ? etiquetaImagen(url, txt) : enlace(url, txt)));
+  // URLs sueltas (también entre < >) -> <img> si son de imagen, <a> si no
+  t = t.replace(/(?:&lt;)?(https?:\/\/[^\s<>"'`]+?)(?:&gt;)?(?=[\s.,;:)\]]*(?:\s|$))/g, (_, url) =>
+    guardar(EXT_IMAGEN.test(url) ? etiquetaImagen(url) : enlace(url, url)));
+
+  // `código`, **negrita**, *cursiva*
+  t = t.replace(/`([^`]+)`/g, (_, c) => guardar(`<code>${c}</code>`));
+  t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  t = t.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+  // Citas [1], [2][3], [1, 2]
+  t = t.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_, ns) =>
+    ns.split(/\s*,\s*/).map(n => `<a class="cita" data-n="${n}" title="Ver fuente ${n}">${n}</a>`).join(""));
+
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => guardados[+i]);
+}
+
+function renderizar(texto) {
+  const lineas = escapar(texto.trim()).split("\n");
+  let html = "", lista = null, parrafo = [];
+  const cerrarParrafo = () => { if (parrafo.length) { html += `<p>${parrafo.join("<br>")}</p>`; parrafo = []; } };
+  const cerrarLista = () => { if (lista) { html += `</${lista}>`; lista = null; } };
+
+  for (const linea of lineas) {
+    const vineta = linea.match(/^\s*[-*•]\s+(.*)$/);
+    const numero = linea.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (vineta || numero) {
+      cerrarParrafo();
+      const tipo = vineta ? "ul" : "ol";
+      if (lista !== tipo) { cerrarLista(); html += `<${tipo}>`; lista = tipo; }
+      html += `<li>${enLinea((vineta || numero)[1])}</li>`;
+    } else if (!linea.trim()) {
+      cerrarParrafo(); cerrarLista();
+    } else {
+      cerrarLista();
+      const titulo = linea.match(/^#{1,6}\s+(.*)$/);
+      parrafo.push(titulo ? `<strong>${enLinea(titulo[1])}</strong>` : enLinea(linea));
+    }
+  }
+  cerrarParrafo(); cerrarLista();
+  return html;
+}
+
+// Si la imagen no carga (URL cortada por el LLM, sin red...), se deja el enlace
+function imagenRota(img) {
+  const a = document.createElement("a");
+  a.href = img.src; a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.textContent = "🖼 " + decodeURI(img.src.split("/").pop());
+  img.replaceWith(a);
+}
+
+// ---------------------------------------------------------------------------
+// Mensajes
+// ---------------------------------------------------------------------------
+
+function abajo() { $scroll.scrollTop = $scroll.scrollHeight; }
+
+function añadir(rol, html) {
+  document.getElementById("bienvenida")?.remove();
+  const msg = document.createElement("div");
+  msg.className = `msg ${rol}`;
+  msg.innerHTML = `<div class="burbuja">${html}</div>`;
+  $mensajes.appendChild(msg);
+  abajo();
+  return msg.firstElementChild;
+}
+
+function htmlFuentes(fuentes) {
+  if (!fuentes?.length) return "";
+  const items = fuentes.map(f => {
+    const nombre = escapar(f.fuente || "Fragmento");
+    const url = /^https?:\/\//.test(f.url || "") ? escapar(f.url) : "";
+    const fotos = f.imagenes?.length ? ` · ${f.imagenes.length} imagen${f.imagenes.length > 1 ? "es" : ""}` : "";
+    return `<li data-n="${f.n}">${url ? enlace(url, nombre) : nombre}${fotos}</li>`;
+  }).join("");
+  return `<details class="fuentes"><summary>Fuentes (${fuentes.length})</summary><ol>${items}</ol></details>`;
+}
+
+function htmlGaleria(imagenes) {
+  const urls = (imagenes || []).filter(u => /^https?:\/\//.test(u));
+  if (!urls.length) return "";
+  return `<div class="galeria">${urls.map(u => etiquetaImagen(escapar(u))).join("")}</div>`;
+}
+
+async function preguntar(pregunta) {
+  añadir("usuario", escapar(pregunta));
+  const burbuja = añadir("asistente", `<div class="escribiendo"><span></span><span></span><span></span></div>`);
+  $enviar.disabled = true;
+
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pregunta }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+    burbuja.innerHTML = renderizar(d.respuesta) + htmlGaleria(d.imagenes) + htmlFuentes(d.fuentes) +
+      `<div class="meta">${escapar(String(d.segundos))} s</div>`;
+    burbuja.querySelectorAll("img.imagen").forEach(img => img.addEventListener("load", abajo, { once: true }));
+  } catch (e) {
+    burbuja.innerHTML = `<span class="error">${escapar(e.message || "No se pudo contactar con el servidor")}</span>`;
+  } finally {
+    $enviar.disabled = false;
+    $entrada.focus();
+    abajo();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Eventos
+// ---------------------------------------------------------------------------
+
+document.getElementById("formulario").addEventListener("submit", e => {
+  e.preventDefault();
+  const pregunta = $entrada.value.trim();
+  if (!pregunta || $enviar.disabled) return;
+  $entrada.value = ""; ajustarAltura();
+  preguntar(pregunta);
+});
+
+$entrada.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    document.getElementById("formulario").requestSubmit();
+  }
+});
+
+function ajustarAltura() { $entrada.style.height = "auto"; $entrada.style.height = $entrada.scrollHeight + "px"; }
+$entrada.addEventListener("input", ajustarAltura);
+
+document.querySelectorAll(".sugerencias button").forEach(b =>
+  b.addEventListener("click", () => preguntar(b.textContent)));
+
+$mensajes.addEventListener("click", e => {
+  // Clic en una imagen: se ve en grande
+  if (e.target.matches("img.imagen")) {
+    $visor.querySelector("img").src = e.target.src;
+    $visor.classList.add("abierto");
+  }
+  // Clic en una cita [n]: abre las fuentes y resalta la n
+  const cita = e.target.closest(".cita");
+  if (cita) {
+    const det = cita.closest(".burbuja").querySelector(".fuentes");
+    if (!det) return;
+    det.open = true;
+    det.querySelectorAll("li").forEach(li => li.classList.toggle("resaltada", li.dataset.n === cita.dataset.n));
+    det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+});
+$visor.addEventListener("click", () => $visor.classList.remove("abierto"));
+document.addEventListener("keydown", e => { if (e.key === "Escape") $visor.classList.remove("abierto"); });
+
+fetch("/api/info").then(r => r.json()).then(d => {
+  document.getElementById("info").textContent = `LLM: ${d.modelo.split("/").pop()} · embedding: ${d.embedding}`;
+}).catch(() => {});
+</script>
+</body>
+</html>

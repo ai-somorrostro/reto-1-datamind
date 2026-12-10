@@ -179,6 +179,39 @@ services:
       retries: 10
       start_period: 900s   # margen para la primera descarga del modelo
 
+  # ----------------------------------------------------------------------------
+  # 8. CHATBOT DEL RAG (interfaz web para el usuario: chat.py + chat.html)
+  # ----------------------------------------------------------------------------
+  chat:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: nf-chat
+    restart: unless-stopped
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u chat.py
+    ports:
+      - "${CHAT_PUERTO:-8501}:8501"
+    env_file:
+      - .env
+    environment:
+      LLM_URL: http://vllm:8000/v1     # el vLLM del compose, no localhost del contenedor
+      CHAT_PUERTO: 8501
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - .:/app
+      - uv_venv:/opt/venv
+      # el embedding nemotron3-1b ya descargado en la máquina (así no se vuelve a bajar)
+      - ${HOME}/.cache/huggingface:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    depends_on:
+      vllm:
+        condition: service_healthy
+
 # ==============================================================================
 # VOLÚMENES PERSISTENTES
 # ==============================================================================
