@@ -1,0 +1,194 @@
+{
+  "uid": "smartek-jefes",
+  "title": "2. Jefes y Responsables - KPIs, Eficiencia y Pedidos",
+  "tags": ["smartek", "direccion", "kpis", "prefect"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-7d", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "tipo",
+        "label": "Tipo de Equipo",
+        "type": "query",
+        "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+        "query": "SELECT DISTINCT tipo FROM public.maquinas ORDER BY tipo;",
+        "refresh": 1,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Tasa de Calidad Global (% OK)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT COALESCE(ROUND(100.0 * COUNT(*) FILTER (WHERE pp.resultado = 'OK') / NULLIF(COUNT(*), 0), 1), 100) AS calidad FROM public.produccion_piezas pp JOIN public.maquinas m ON pp.maquina_id = m.maquina_id WHERE $__timeFilter(pp.\"timestamp\") AND m.tipo ~ '^(${tipo:pipe})$';",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 90 },
+              { "color": "green", "value": 96 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Disponibilidad Operativa (%)",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT COALESCE(ROUND(100.0 * SUM(ir.tiempo_activa_seg) / NULLIF(SUM(ir.tiempo_activa_seg + ir.tiempo_error_seg), 0), 1), 100) AS disponibilidad FROM public.indicadores_resumen ir JOIN public.maquinas m ON ir.maquina_id = m.maquina_id WHERE ir.granularidad = 'HORARIO' AND $__timeFilter(ir.ventana_inicio) AND m.tipo ~ '^(${tipo:pipe})$';",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 85 },
+              { "color": "green", "value": 95 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Consumo Energético Total (kWh)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT COALESCE(SUM(ir.consumo_kwh_total), 0) AS kwh FROM public.indicadores_resumen ir JOIN public.maquinas m ON ir.maquina_id = m.maquina_id WHERE ir.granularidad = 'HORARIO' AND $__timeFilter(ir.ventana_inicio) AND m.tipo ~ '^(${tipo:pipe})$';",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "kwatth", "decimals": 2 } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Pedidos Completados (Periodo)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT COUNT(*) AS completados FROM public.pedidos WHERE estado = 'COMPLETADO' AND $__timeFilter(COALESCE(fecha_fin, fecha_inicio));",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "steps": [{ "color": "green", "value": null }] } } }
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "Producción por Máquina (Piezas OK vs KO)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT pp.maquina_id AS \"Máquina\", COUNT(*) FILTER (WHERE pp.resultado = 'OK') AS \"OK\", COUNT(*) FILTER (WHERE pp.resultado = 'KO') AS \"KO\" FROM public.produccion_piezas pp JOIN public.maquinas m ON pp.maquina_id = m.maquina_id WHERE $__timeFilter(pp.\"timestamp\") AND m.tipo ~ '^(${tipo:pipe})$' GROUP BY pp.maquina_id ORDER BY pp.maquina_id;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "piechart",
+      "title": "Pareto de Motivos de Defecto (Piezas KO)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT COALESCE(pp.motivo_defecto, 'SIN_ESPECIFICAR') AS motivo, COUNT(*) AS total FROM public.produccion_piezas pp JOIN public.maquinas m ON pp.maquina_id = m.maquina_id WHERE pp.resultado = 'KO' AND $__timeFilter(pp.\"timestamp\") AND m.tipo ~ '^(${tipo:pipe})$' GROUP BY 1 ORDER BY 2 DESC;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Consumo Horario Agregado por Máquina (kWh - Prefect)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT ir.ventana_inicio AS time, ir.maquina_id AS metric, ir.consumo_kwh_total AS kwh FROM public.indicadores_resumen ir JOIN public.maquinas m ON ir.maquina_id = m.maquina_id WHERE ir.granularidad = 'HORARIO' AND $__timeFilter(ir.ventana_inicio) AND m.tipo ~ '^(${tipo:pipe})$' ORDER BY 1;",
+          "format": "time_series",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "kwatth" } }
+    },
+    {
+      "id": 8,
+      "type": "barchart",
+      "title": "Horas Activas vs Minutos de Parada por Error",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT ir.maquina_id AS \"Máquina\", ROUND(SUM(ir.tiempo_activa_seg) / 3600.0, 2) AS \"Horas Activa\", ROUND(SUM(ir.tiempo_error_seg) / 60.0, 1) AS \"Minutos Error\" FROM public.indicadores_resumen ir JOIN public.maquinas m ON ir.maquina_id = m.maquina_id WHERE ir.granularidad = 'HORARIO' AND $__timeFilter(ir.ventana_inicio) AND m.tipo ~ '^(${tipo:pipe})$' GROUP BY ir.maquina_id ORDER BY ir.maquina_id;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Histórico y Cumplimiento de Pedidos",
+      "gridPos": { "h": 8, "w": 14, "x": 0, "y": 20 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT p.process_id AS \"Pedido\", p.modelo_pieza AS \"Modelo\", p.estado AS \"Estado\", COUNT(pp.pieza_id) FILTER (WHERE pp.resultado = 'OK') AS \"OK\", p.cantidad_objetivo AS \"Objetivo\", ROUND(100.0 * COUNT(pp.pieza_id) FILTER (WHERE pp.resultado = 'OK') / NULLIF(p.cantidad_objetivo, 0), 1) AS \"Cumplimiento (%)\", ROUND(EXTRACT(EPOCH FROM (COALESCE(p.fecha_fin, NOW()) - p.fecha_inicio)) / 3600.0, 2) AS \"Duración (h)\" FROM public.pedidos p LEFT JOIN public.produccion_piezas pp ON p.process_id = pp.process_id GROUP BY p.process_id, p.modelo_pieza, p.estado, p.cantidad_objetivo, p.fecha_inicio, p.fecha_fin ORDER BY p.fecha_inicio DESC NULLS LAST LIMIT 30;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Top Incidencias Recurrentes (Códigos HMS)",
+      "gridPos": { "h": 8, "w": 10, "x": 14, "y": 20 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT a.codigo_hms AS \"Código HMS\", a.severidad AS \"Severidad\", COUNT(*) AS \"Ocurrencias\", ROUND(AVG(EXTRACT(EPOCH FROM (COALESCE(a.fecha_resolucion, NOW()) - a.fecha_inicio))) / 60.0, 1) AS \"MTTR Medio (min)\" FROM public.alarmas a JOIN public.maquinas m ON a.maquina_id = m.maquina_id WHERE $__timeFilter(a.fecha_inicio) AND m.tipo ~ '^(${tipo:pipe})$' GROUP BY a.codigo_hms, a.severidad ORDER BY 3 DESC LIMIT 15;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}
