@@ -25,7 +25,9 @@ import os
 import re
 import sys
 import threading
-from datetime import date, timedelta
+import uuid
+import warnings
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +38,10 @@ from herramientas_chat import (  # noqa: E402
     ABSTENCION, EMBEDDING_CHAT, LLM_CHAT, PROMPT, SISTEMA, TOP_K_CHAT, chunks_por_id,
     es_abstencion, fuente_chunk, preguntar_llm, recuperar,
 )
-from herramientas_indexacion import cargar_modelo, conectar_es, nombre_indice  # noqa: E402
+from elasticsearch import ApiError, Elasticsearch  # noqa: E402
+from herramientas_indexacion import (  # noqa: E402
+    ES_CA_CERT, ES_URL, ES_VERIFY_CERTS, cargar_modelo, conectar_es, nombre_indice,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("chat")
@@ -48,6 +53,8 @@ MAX_IMAGENES = int(os.getenv("CHAT_MAX_IMAGENES", "6"))   # hay páginas con 50 
 MAX_HISTORIAL = int(os.getenv("CHAT_MAX_HISTORIAL", "6"))   # mensajes previos que ve el LLM (3 turnos)
 MAX_CARACTERES_MENSAJE = 2000   # una respuesta larga del historial no se come el contexto
 HTML = os.path.join(RAIZ, "chat.html")
+INDICE_HISTORIAL = os.getenv("ES_INDICE_HISTORIAL", "historial-chat")   # la key solo vale para historial-chat*
+MAX_CONVERSACIONES = int(os.getenv("CHAT_MAX_CONVERSACIONES", "50"))      # las que se listan en la barra lateral
 
 # Instrucción extra del chat: que devuelva las imágenes de los fragmentos que use
 PROMPT_CHAT = PROMPT + (
@@ -59,6 +66,7 @@ PROMPT_CHAT = PROMPT + (
 )
 
 ES = None
+ES_HISTORIAL = None   # otra conexión: la key del historial (ES_API_KEY_HISTORIAL) solo ve historial-chat*
 MODELO = None
 # El modelo de embeddings no es seguro entre hilos: una búsqueda cada vez
 BLOQUEO_EMBEDDING = threading.Lock()
@@ -233,8 +241,8 @@ def mantenimiento_del_dia(fecha: str):
 # ---------------------------------------------------------------------------
 # Memoria de la conversación
 #
-# Las conversaciones las guarda el navegador (localStorage) y con cada pregunta manda
-# los últimos mensajes. Una pregunta de seguimiento ("¿y cómo se arregla?") no sirve
+# Las conversaciones se guardan en Elasticsearch (ver "Historial" más abajo) y el
+# navegador, con cada pregunta, manda los últimos mensajes de la que tiene abierta. Una pregunta de seguimiento ("¿y cómo se arregla?") no sirve
 # para buscar en Elasticsearch: el LLM la reescribe antes como una pregunta autónoma.
 # ---------------------------------------------------------------------------
 
@@ -381,6 +389,157 @@ def imagenes_de_la_respuesta(respuesta: str, fragmentos: list) -> list:
 
 
 # ---------------------------------------------------------------------------
+# Historial de conversaciones en Elasticsearch
+#
+# Índice historial-chat (ES_INDICE_HISTORIAL), solo se añaden documentos (op_type create),
+# porque la key ES_API_KEY_HISTORIAL puede tener solo el privilegio create_doc:
+#   - tipo "turno":   una pregunta y su respuesta
+#       {tipo, conversacion, fecha, pregunta, respuesta, modelo, segundos, datos_json}
+#     datos_json es la respuesta completa (fuentes, imágenes...) como texto, para volver
+#     a pintarla igual; como texto no le crea campos al índice.
+#   - tipo "borrado": marca la conversación como borrada {tipo, conversacion, fecha}
+# Una conversación es el conjunto de turnos con el mismo "conversacion", en orden de
+# fecha; su título es la primera pregunta. Listar y abrir necesita además "read".
+# ---------------------------------------------------------------------------
+
+MAPPING_HISTORIAL = {
+    "dynamic": False,
+    "properties": {
+        "tipo": {"type": "keyword"},
+        "conversacion": {"type": "keyword"},
+        "fecha": {"type": "date"},
+        "pregunta": {"type": "text", "analyzer": "spanish",
+                     "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}},
+        "respuesta": {"type": "text", "analyzer": "spanish"},
+        "modelo": {"type": "keyword"},
+        "segundos": {"type": "float"},
+        "datos_json": {"type": "keyword", "index": False, "doc_values": False},
+    },
+}
+
+RE_ID_CONVERSACION = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CAMPOS_KEYWORD = {"tipo": "tipo", "conversacion": "conversacion"}   # si el índice se autocrea: .keyword
+
+
+def conectar_historial() -> Elasticsearch:
+    clave = os.getenv("ES_API_KEY_HISTORIAL", "")
+    if not clave:
+        raise RuntimeError("Falta ES_API_KEY_HISTORIAL en el .env")
+    opciones = {"api_key": clave, "verify_certs": ES_VERIFY_CERTS, "request_timeout": 30}
+    if ES_CA_CERT:
+        opciones["ca_certs"] = ES_CA_CERT
+    if not ES_VERIFY_CERTS:
+        warnings.filterwarnings("ignore", message=r".*verify_certs=False.*")
+        warnings.filterwarnings("ignore", message=r"Unverified HTTPS request.*")
+    es = Elasticsearch([u.strip() for u in ES_URL.split(",") if u.strip()], **opciones)
+    # Si la key puede crear índices, se crea con su mapping; si no, lo crea Elasticsearch
+    # al guardar el primer turno (create_doc incluye auto_create) con mapping dinámico.
+    try:
+        es.indices.create(index=INDICE_HISTORIAL, mappings=MAPPING_HISTORIAL)
+        log.info("Creado el índice %s", INDICE_HISTORIAL)
+    except ApiError as e:
+        # Ya existe, como índice o como alias (historial-chat -> historial-chat-000001, con rollover)
+        ya_existe = e.error == "resource_already_exists_exception" or "already exists as alias" in str(e)
+        if not ya_existe:
+            log.info("No se crea el índice %s (%s): se usará el que haya o se autocreará",
+                     INDICE_HISTORIAL, e.error)
+    permisos = es.security.has_privileges(
+        index=[{"names": [INDICE_HISTORIAL], "privileges": ["create_doc", "read"]}])["index"][INDICE_HISTORIAL]
+    if not permisos.get("create_doc"):
+        log.warning("ES_API_KEY_HISTORIAL no puede escribir en %s: no se guardarán las conversaciones",
+                    INDICE_HISTORIAL)
+    if not permisos.get("read"):
+        log.warning("ES_API_KEY_HISTORIAL no tiene 'read' sobre %s: se guardan las conversaciones, "
+                    "pero la interfaz no podrá listarlas ni abrirlas", INDICE_HISTORIAL)
+    return es
+
+
+def campos_del_indice() -> None:
+    """Con mapping dinámico, "conversacion" y "tipo" son text: se filtra por su .keyword."""
+    try:
+        r = ES_HISTORIAL.indices.get_mapping(index=INDICE_HISTORIAL)
+    except ApiError:   # aún no existe
+        return
+    for mapping in r.body.values():
+        props = mapping.get("mappings", {}).get("properties", {})
+        for campo in CAMPOS_KEYWORD:
+            if props.get(campo, {}).get("type") == "text":
+                CAMPOS_KEYWORD[campo] = f"{campo}.keyword"
+
+
+def id_valido(conversacion) -> bool:
+    return isinstance(conversacion, str) and bool(RE_ID_CONVERSACION.match(conversacion))
+
+
+def ahora_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def añadir_documento(doc: dict) -> None:
+    ES_HISTORIAL.create(index=INDICE_HISTORIAL, id=uuid.uuid4().hex, document=doc, refresh="wait_for")
+
+
+def guardar_turno(conversacion: str, pregunta: str, datos: dict) -> None:
+    añadir_documento({
+        "tipo": "turno", "conversacion": conversacion, "fecha": ahora_iso(),
+        "pregunta": pregunta, "respuesta": datos["respuesta"],
+        "modelo": datos.get("modelo"), "segundos": datos.get("segundos"),
+        "datos_json": json.dumps(datos, ensure_ascii=False),
+    })
+
+
+def borrar_conversacion(conversacion: str) -> bool:
+    añadir_documento({"tipo": "borrado", "conversacion": conversacion, "fecha": ahora_iso()})
+    return True
+
+
+def _filtro(campo: str, valor: str) -> dict:
+    return {"term": {CAMPOS_KEYWORD[campo]: valor}}
+
+
+def listar_conversaciones() -> list:
+    """Las últimas conversaciones no borradas: [{id, titulo, actualizada, n_mensajes}]."""
+    campos_del_indice()
+    r = ES_HISTORIAL.search(index=INDICE_HISTORIAL, size=0, aggs={"conversaciones": {
+        "terms": {"field": CAMPOS_KEYWORD["conversacion"], "size": MAX_CONVERSACIONES * 4,
+                  "order": {"actualizada": "desc"}},
+        "aggs": {
+            "actualizada": {"max": {"field": "fecha"}},
+            "borrada": {"filter": _filtro("tipo", "borrado")},
+            "primera": {"top_hits": {"size": 1, "sort": [{"fecha": "asc"}], "_source": ["pregunta"]}},
+        },
+    }})
+    lista = []
+    for b in r["aggregations"]["conversaciones"]["buckets"]:
+        if b["borrada"]["doc_count"]:
+            continue
+        primera = b["primera"]["hits"]["hits"][0]["_source"].get("pregunta") or "Conversación"
+        lista.append({"id": b["key"], "titulo": primera[:80],
+                      "actualizada": b["actualizada"].get("value_as_string"),
+                      "n_mensajes": 2 * b["doc_count"]})
+    return lista[:MAX_CONVERSACIONES]
+
+
+def leer_conversacion(conversacion: str):
+    """{id, titulo, mensajes: [{rol, texto, datos?}]}; None si no existe o está borrada."""
+    campos_del_indice()
+    r = ES_HISTORIAL.search(index=INDICE_HISTORIAL, size=1000, sort=[{"fecha": "asc"}],
+                            query={"bool": {"filter": [_filtro("conversacion", conversacion)]}})
+    docs = [h["_source"] for h in r["hits"]["hits"]]
+    if not docs or any(d.get("tipo") == "borrado" for d in docs):
+        return None
+    mensajes = []
+    for d in docs:
+        try:
+            datos = json.loads(d.get("datos_json") or "null")
+        except json.JSONDecodeError:
+            datos = None
+        mensajes += [{"rol": "usuario", "texto": d.get("pregunta", "")},
+                     {"rol": "asistente", "texto": d.get("respuesta", ""), "datos": datos}]
+    return {"id": conversacion, "titulo": (docs[0].get("pregunta") or "")[:80], "mensajes": mensajes}
+
+
+# ---------------------------------------------------------------------------
 # Servidor web
 # ---------------------------------------------------------------------------
 
@@ -402,8 +561,39 @@ class Manejador(BaseHTTPRequestHandler):
                 self._enviar(200, f.read(), "text/html; charset=utf-8")
         elif self.path == "/api/info":
             self._json(200, {"modelo": LLM_CHAT, "embedding": EMBEDDING_CHAT, "top_k": TOP_K_CHAT})
+        elif self.path == "/api/conversaciones":
+            self._historial(lambda: {"conversaciones": listar_conversaciones()})
+        elif (conv := self._id_conversacion()) is not None:
+            self._historial(lambda: leer_conversacion(conv) or (404, {"error": "La conversación no existe"}))
         else:
             self._json(404, {"error": "No encontrado"})
+
+    def do_DELETE(self):
+        if (conv := self._id_conversacion()) is None:
+            return self._json(404, {"error": "No encontrado"})
+        self._historial(lambda: {"borrada": True} if borrar_conversacion(conv)
+                        else (404, {"error": "La conversación no existe"}))
+
+    def _id_conversacion(self):
+        """El id de /api/conversaciones/<id>, o None si la ruta no es esa o el id no vale."""
+        prefijo = "/api/conversaciones/"
+        if self.path.startswith(prefijo) and id_valido(conv := self.path[len(prefijo):]):
+            return conv
+        return None
+
+    def _historial(self, operacion):
+        """Ejecuta una operación del historial y responde; los permisos que falten, como 503."""
+        try:
+            r = operacion()
+            codigo, datos = r if isinstance(r, tuple) else (200, r)
+            self._json(codigo, datos)
+        except ApiError as e:
+            log.error("Historial en Elasticsearch: %s", e)
+            falta = " (la API key ES_API_KEY_HISTORIAL no tiene permiso)" if e.meta.status == 403 else ""
+            self._json(503, {"error": f"No se pudo acceder al historial{falta}"})
+        except Exception:  # noqa: BLE001
+            log.exception("Error con el historial")
+            self._json(503, {"error": "No se pudo acceder al historial"})
 
     def do_POST(self):
         if self.path != "/api/chat":
@@ -413,25 +603,37 @@ class Manejador(BaseHTTPRequestHandler):
             datos = json.loads(self.rfile.read(largo) or b"{}")
             pregunta = (datos.get("pregunta") or "").strip()
             historial = limpiar_historial(datos.get("historial"))
+            conversacion = datos.get("conversacion")
         except (ValueError, AttributeError, json.JSONDecodeError):
             return self._json(400, {"error": "Petición no válida"})
         if not pregunta:
             return self._json(400, {"error": "La pregunta está vacía"})
+        if not id_valido(conversacion):           # conversación nueva: el id lo pone el servidor
+            conversacion = uuid.uuid4().hex
         try:
             log.info("Pregunta: %s (historial: %d mensajes)", pregunta, len(historial))
-            self._json(200, responder(pregunta, historial))
+            respuesta = responder(pregunta, historial)
         except Exception as e:  # noqa: BLE001 - al usuario le llega el error, no un 500 mudo
             log.exception("Error respondiendo")
-            self._json(500, {"error": f"No se pudo responder: {e}"})
+            return self._json(500, {"error": f"No se pudo responder: {e}"})
+        try:
+            guardar_turno(conversacion, pregunta, respuesta)
+            respuesta["guardada"] = True
+        except Exception:  # noqa: BLE001 - la respuesta llega igual, aunque no se guarde
+            log.exception("No se pudo guardar la conversación %s en %s", conversacion, INDICE_HISTORIAL)
+            respuesta["guardada"] = False
+        respuesta["conversacion"] = conversacion
+        self._json(200, respuesta)
 
     def log_message(self, formato, *args):   # sin una línea por cada petición
         pass
 
 
 def main() -> None:
-    global ES, MODELO
+    global ES, ES_HISTORIAL, MODELO
     log.info("Conectando a Elasticsearch y cargando el embedding %s...", EMBEDDING_CHAT)
     ES = conectar_es()
+    ES_HISTORIAL = conectar_historial()
     MODELO = cargar_modelo(EMBEDDING_CHAT)
     chunks_por_id()
     log.info("Chat listo en http://localhost:%d (LLM: %s)", PUERTO, LLM_CHAT)
