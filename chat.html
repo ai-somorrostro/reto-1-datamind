@@ -399,51 +399,54 @@ function pintarRespuesta(burbuja, d) {
 }
 
 // ---------------------------------------------------------------------------
-// Conversaciones guardadas en el navegador (localStorage)
-//   [{id, titulo, actualizada, mensajes: [{rol: "usuario", texto} | {rol: "asistente", texto, datos}]}]
-// Al servidor solo van los últimos mensajes (rol + texto) como historial.
+// Conversaciones guardadas en Elasticsearch (índice historial-chat), vía el servidor:
+//   GET    /api/conversaciones        -> [{id, titulo, actualizada}]
+//   GET    /api/conversaciones/<id>   -> {id, titulo, mensajes: [{rol, texto, datos?}]}
+//   DELETE /api/conversaciones/<id>
+// Cada pregunta respondida la guarda el servidor en POST /api/chat. En el navegador
+// no se guarda nada: aquí solo está en memoria la conversación abierta.
 // ---------------------------------------------------------------------------
 
-const CLAVE = "smartia.conversaciones";
-const MAX_CONVERSACIONES = 50;
 const MAX_HISTORIAL = 6;          // mensajes previos que se mandan con cada pregunta
 
-let conversaciones = cargarConversaciones();
-let actual = null;                // id de la conversación abierta (null = nueva, aún sin mensajes)
+let conversaciones = [];          // [{id, titulo, actualizada}] de la barra lateral
+let actual = { id: null, titulo: "", mensajes: [] };   // abierta (id null = nueva, aún sin guardar)
+let errorLista = "";
+let cargando = null;              // id de la conversación que se está trayendo del servidor
 
-function cargarConversaciones() {
-  try { return JSON.parse(localStorage.getItem(CLAVE)) || []; } catch (_) { return []; }
+async function api(url, opciones) {
+  const r = await fetch(url, opciones);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  return d;
 }
 
-function guardarConversaciones() {
-  conversaciones.sort((a, b) => b.actualizada - a.actualizada);
-  conversaciones = conversaciones.slice(0, MAX_CONVERSACIONES);
-  // Si no cabe (cuota del navegador), se van quitando las más antiguas
-  while (true) {
-    try { localStorage.setItem(CLAVE, JSON.stringify(conversaciones)); return; }
-    catch (_) { if (conversaciones.length <= 1) return; conversaciones.pop(); }
+async function cargarConversaciones() {
+  try {
+    conversaciones = (await api("/api/conversaciones")).conversaciones || [];
+    errorLista = "";
+  } catch (e) {
+    errorLista = e.message || "No se pudo cargar el historial";
   }
+  pintarLista();
 }
-
-function buscar(id) { return conversaciones.find(c => c.id === id); }
 
 function pintarLista() {
   const $lista = document.getElementById("conversaciones");
+  if (errorLista) { $lista.innerHTML = `<li class="vacio error">${escapar(errorLista)}</li>`; return; }
   if (!conversaciones.length) { $lista.innerHTML = `<li class="vacio">Aún no hay conversaciones</li>`; return; }
   $lista.innerHTML = conversaciones.map(c =>
-    `<li data-id="${escapar(c.id)}" class="${c.id === actual ? "activa" : ""}" title="${escapar(c.titulo)}">` +
+    `<li data-id="${escapar(c.id)}" class="${c.id === actual?.id ? "activa" : ""}" title="${escapar(c.titulo)}">` +
     `<span class="titulo">${escapar(c.titulo)}</span>` +
     `<button class="borrar" type="button" title="Borrar conversación">✕</button></li>`).join("");
 }
 
-function abrir(id) {
-  actual = id;
+function pintarConversacion() {
   $mensajes.innerHTML = "";
-  const conv = id && buscar(id);
-  if (!conv || !conv.mensajes.length) {
+  if (!actual?.mensajes.length) {
     $mensajes.appendChild($bienvenida);
   } else {
-    for (const m of conv.mensajes) {
+    for (const m of actual.mensajes) {
       if (m.rol === "usuario") añadir("usuario", escapar(m.texto));
       else pintarRespuesta(añadir("asistente", ""), m.datos || { respuesta: m.texto });
     }
@@ -454,24 +457,42 @@ function abrir(id) {
   abajo();
 }
 
+async function abrir(id) {
+  if (!id) { cargando = null; actual = { id: null, titulo: "", mensajes: [] }; pintarConversacion(); return; }
+  actual = { id, titulo: "", mensajes: [] };
+  $mensajes.innerHTML = "";
+  pintarLista();
+  const burbuja = añadir("asistente", `<div class="escribiendo"><span></span><span></span><span></span></div>`);
+  cargando = id;                                // sin los mensajes cargados no hay historial que mandar
+  try {
+    const conv = await api(`/api/conversaciones/${encodeURIComponent(id)}`);
+    if (actual?.id !== id) return;              // se ha abierto otra mientras cargaba
+    actual = { id, titulo: conv.titulo, mensajes: conv.mensajes || [] };
+    pintarConversacion();
+  } catch (e) {
+    if (actual?.id === id) burbuja.innerHTML = `<span class="error">${escapar(e.message)}</span>`;
+  } finally {
+    if (cargando === id) cargando = null;
+  }
+}
+
 function nuevaConversacion() { abrir(null); }
 
-function borrar(id) {
-  const conv = buscar(id);
+async function borrar(id) {
+  const conv = conversaciones.find(c => c.id === id);
   if (!conv || !confirm(`¿Borrar la conversación "${conv.titulo}"?`)) return;
+  try {
+    await api(`/api/conversaciones/${encodeURIComponent(id)}`, { method: "DELETE" });
+  } catch (e) {
+    alert(e.message);
+    return;
+  }
   conversaciones = conversaciones.filter(c => c.id !== id);
-  guardarConversaciones();
-  if (actual === id) abrir(null); else pintarLista();
+  if (actual?.id === id) abrir(null); else pintarLista();
 }
 
 async function preguntar(pregunta) {
-  // La conversación se crea con la primera pregunta (título = la pregunta)
-  if (!actual || !buscar(actual)) {
-    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-    conversaciones.unshift({ id, titulo: pregunta.slice(0, 80), actualizada: Date.now(), mensajes: [] });
-    actual = id;
-  }
-  const conv = buscar(actual);
+  const conv = actual;
   const historial = conv.mensajes.slice(-MAX_HISTORIAL).map(m => ({ rol: m.rol, texto: m.texto }));
 
   añadir("usuario", escapar(pregunta));
@@ -479,23 +500,25 @@ async function preguntar(pregunta) {
   $enviar.disabled = true;
 
   try {
-    const r = await fetch("/api/chat", {
+    const d = await api("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pregunta, historial }),
+      body: JSON.stringify({ pregunta, historial, conversacion: conv.id }),
     });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
-    // Se guarda en la conversación donde se preguntó, aunque ya se haya cambiado a otra
+    // La conversación se crea con la primera pregunta: el id lo pone el servidor
+    if (!conv.id) { conv.id = d.conversacion; conv.titulo = pregunta.slice(0, 80); }
     conv.mensajes.push({ rol: "usuario", texto: pregunta },
                        { rol: "asistente", texto: d.respuesta, datos: d });
-    conv.actualizada = Date.now();
-    if (buscar(conv.id)) { guardarConversaciones(); pintarLista(); }   // si se borró mientras esperaba, no
-    pintarRespuesta(burbuja, d);
+    if (actual === conv) pintarRespuesta(burbuja, d);
+    if (d.guardada === false && actual === conv) {
+      burbuja.insertAdjacentHTML("beforeend",
+        `<div class="meta error">No se ha podido guardar en el historial</div>`);
+    }
+    await cargarConversaciones();
   } catch (e) {
-    // Una conversación que no ha llegado a tener respuesta no se queda en la lista
-    if (!conv.mensajes.length) conversaciones = conversaciones.filter(c => c !== conv);
-    burbuja.innerHTML = `<span class="error">${escapar(e.message || "No se pudo contactar con el servidor")}</span>`;
+    if (actual === conv) {
+      burbuja.innerHTML = `<span class="error">${escapar(e.message || "No se pudo contactar con el servidor")}</span>`;
+    }
   } finally {
     $enviar.disabled = false;
     $entrada.focus();
@@ -510,7 +533,7 @@ async function preguntar(pregunta) {
 document.getElementById("formulario").addEventListener("submit", e => {
   e.preventDefault();
   const pregunta = $entrada.value.trim();
-  if (!pregunta || $enviar.disabled) return;
+  if (!pregunta || $enviar.disabled || cargando) return;
   $entrada.value = ""; ajustarAltura();
   preguntar(pregunta);
 });
@@ -526,7 +549,7 @@ function ajustarAltura() { $entrada.style.height = "auto"; $entrada.style.height
 $entrada.addEventListener("input", ajustarAltura);
 
 document.querySelectorAll(".sugerencias button").forEach(b =>
-  b.addEventListener("click", () => preguntar(b.textContent)));
+  b.addEventListener("click", () => { if (!$enviar.disabled && !cargando) preguntar(b.textContent); }));
 
 document.getElementById("nueva").addEventListener("click", nuevaConversacion);
 document.getElementById("menu").addEventListener("click", () =>
@@ -535,16 +558,13 @@ document.getElementById("conversaciones").addEventListener("click", e => {
   const li = e.target.closest("li[data-id]");
   if (!li) return;
   if (e.target.closest(".borrar")) borrar(li.dataset.id);
-  else if (li.dataset.id !== actual) abrir(li.dataset.id);
+  else if (li.dataset.id !== actual?.id) abrir(li.dataset.id);
 });
-// Otra pestaña ha cambiado las conversaciones: se recarga la lista
-window.addEventListener("storage", e => {
-  if (e.key !== CLAVE) return;
-  conversaciones = cargarConversaciones();
-  if (actual && !buscar(actual)) abrir(null); else pintarLista();
-});
+// Al volver a la pestaña se recarga la lista (puede haber conversaciones de otros equipos)
+document.addEventListener("visibilitychange", () => { if (!document.hidden) cargarConversaciones(); });
 
-abrir(conversaciones[0]?.id || null);   // al entrar se abre la última conversación
+// Al entrar se abre la última conversación
+cargarConversaciones().then(() => abrir(conversaciones[0]?.id || null));
 
 $mensajes.addEventListener("click", e => {
   // Clic en una imagen: se ve en grande
