@@ -1,19 +1,9 @@
 """
 Chatbot del RAG para el usuario: servidor web + interfaz (chat.html).
 
-    docker compose up -d chat        # contenedor nf-chat (espera a que vLLM esté listo)
-    uv run python chat.py            # o en local, sin Docker
-    # y abrir http://<IP de la máquina>:8501
-
-Mismo RAG que el benchmark (src/chat/herramientas_chat.py):
-  - Retrieval: nemotron3-1b + hibrido_codigos, top-5, en Elasticsearch.
-  - LLM: Nemotron en el servidor vLLM (LLM_URL / LLM_MODELO del .env).
-
-Lo que añade el chat: cada fragmento lleva al LLM las URLs de sus imágenes
-(imagenes_chunk, las fotos de la wiki de Bambu Lab), para que las incluya en la
-respuesta cuando ayuden. La interfaz convierte esos links de imagen en <img>. Como
-el LLM puede omitirlas o cortarlas, el servidor también devuelve las imágenes de los
-fragmentos que cita la respuesta, y la interfaz las enseña debajo.
+Las URLs no las escribe el LLM: el servidor devuelve aparte las páginas de las
+fuentes y las imágenes (las fotos de la wiki de Bambu Lab) de los fragmentos que cita
+la respuesta, y la interfaz las enseña debajo.
 
 Solo usa la librería estándar para el servidor web (http.server): no hace falta
 instalar nada aparte de las dependencias del proyecto.
@@ -58,11 +48,12 @@ MAX_CONVERSACIONES = int(os.getenv("CHAT_MAX_CONVERSACIONES", "50"))      # las 
 
 # Instrucción extra del chat: que devuelva las imágenes de los fragmentos que use
 PROMPT_CHAT = PROMPT + (
-    "\n- Si un fragmento que usas tiene imágenes y ayudan a entender la respuesta, "
-    "incluye sus URLs tal cual, cada una en su propia línea.\n"
-    "- No escribas ninguna URL que no aparezca completa en los fragmentos; no la inventes ni la completes.\n"
+    "\n- No escribas URLs ni enlaces: las fuentes y las imágenes se enseñan aparte; basta con citar [n].\n"
     "- Si la pregunta pide una lista (tareas, órdenes, pedidos...), da todos los elementos "
-    "que aparezcan en los fragmentos, uno por línea, sin resumirlos en un número."
+    "que aparezcan en los fragmentos, uno por línea, sin resumirlos en un número.\n"
+    "- Si la pregunta pide un número, un total o un porcentaje, responde con la cifra del "
+    "resumen de los partes, no con la lista de elementos. Los porcentajes y totales ya vienen "
+    "calculados: cópialos tal cual, no hagas tú las cuentas. Di de qué día o días es la cifra."
 )
 
 ES = None
@@ -89,83 +80,31 @@ def cargar_fragmentos(ids: list) -> list:
 
 
 # ---------------------------------------------------------------------------
-# URLs: el manual enlaza con rutas relativas ([...](/manual/datos)). Si el LLM las ve
-# así se inventa el servidor (https://manual/datos). Se pasan a absolutas antes de
-# preguntar y, en la respuesta, solo se dejan las URLs que están en los fragmentos.
+# URLs: el LLM no escribe ninguna. Las páginas de las fuentes y las imágenes las
+# manda el servidor aparte (fuentes, imagenes), así que en el texto sobran: el LLM
+# las copiaba, las cortaba o se las inventaba (https://manual/datos). Se le quitan
+# del contexto y, si aun así pone alguna, se borra de la respuesta.
 # ---------------------------------------------------------------------------
 
-RE_ENLACE_RELATIVO = re.compile(r"\]\((/[^)\s]*)\)")
-RE_ENLACE_MD = re.compile(r"(!?)\[([^\]]*)\]\((https?://[^)\s]+)\)")
+RE_ENLACE_MD = re.compile(r"!?\[([^\]]*)\]\([^)\s]*\)")    # [texto](url) -> texto
 RE_URL = re.compile(r"https?://[^\s<>()\[\]\"'`]+")
 
 
-def base_planta(fragmentos: list) -> str:
-    """http://servidor:puerto de la planta: del .env o, si no está, de la URL de un fragmento."""
-    base = os.getenv("PLANTA_BASE_URL", "").rstrip("/")
-    if base:
-        return base
-    for c in fragmentos:
-        m = re.match(r"https?://[^/]+", c.get("url") or "")
-        if m:
-            return m.group(0)
-    return ""
-
-
-def absolutizar(texto: str, base: str) -> str:
-    return RE_ENLACE_RELATIVO.sub(lambda m: f"]({base}{m.group(1)})", texto) if base else texto
-
-
-def urls_validas(contexto: str, fragmentos: list) -> set:
-    urls = {u.rstrip(".,;:") for u in RE_URL.findall(contexto)}
-    for c in fragmentos:
-        urls.update(u for u in [c.get("url"), c.get("url_seccion"), *(c.get("imagenes_chunk") or [])] if u)
-    return urls | {u.split("#")[0] for u in urls}
-
-
-def corregir_urls(respuesta: str, validas: set, base: str) -> str:
-    """Deja las URLs reales, arregla las que el LLM ha montado mal y quita las inventadas."""
-    def arreglar(url: str):
-        if url in validas or url.split("#")[0] in validas:
-            return url
-        # https://manual/datos -> http://servidor:18080/manual/datos
-        resto = re.sub(r"^https?://", "", url)
-        for candidata in (f"{base}/{resto}", f"{base}/{resto.split('/', 1)[-1]}"):
-            if base and (candidata in validas or candidata.split("#")[0] in validas):
-                return candidata
-        log.warning("URL inventada por el LLM, se quita: %s", url)
-        return None
-
-    def enlace_md(m):
-        imagen, texto, url = m.groups()
-        bien = arreglar(url)
-        return f"{imagen}[{texto}]({bien})" if bien else texto
-
-    def url_suelta(m):
-        url = m.group(0)
-        limpia = url.rstrip(".,;:")
-        bien = arreglar(limpia)
-        return (bien + url[len(limpia):]) if bien else url[len(limpia):]
-
-    partes = re.split(r"(```.*?```)", respuesta, flags=re.S)   # los bloques de código no se tocan
+def quitar_urls(texto: str) -> str:
+    """Quita enlaces y URLs del texto, y lo que queda de una línea que solo era una URL."""
+    partes = re.split(r"(```.*?```)", texto, flags=re.S)   # los bloques de código no se tocan
     for i in range(0, len(partes), 2):
-        guardados = []
-        t = RE_ENLACE_MD.sub(lambda m: f"\0{guardados.append(enlace_md(m)) or len(guardados) - 1}\0", partes[i])
-        t = RE_URL.sub(url_suelta, t)
-        partes[i] = re.sub(r"\0(\d+)\0", lambda m: guardados[int(m.group(1))], t)
-    return "".join(partes)
+        t = RE_URL.sub("", RE_ENLACE_MD.sub(r"\1", partes[i]))
+        t = re.sub(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:fuente|enlace|url|ver|más información)?[ \t]*:?[ \t]*$", "", t)
+        partes[i] = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", t))
+    return "".join(partes).strip()
 
 
-def contexto_con_imagenes(fragmentos: list) -> str:
-    """Como construir_contexto, pero con las URLs de las imágenes de cada fragmento."""
-    base = base_planta(fragmentos)
-    bloques = []
-    for n, c in enumerate(fragmentos, start=1):
-        texto = absolutizar((c.get("texto_completo") or c.get("texto") or "").strip(), base)
-        bloque = f"[{n}] ({fuente_chunk(c)})\n{texto}"
-        if c.get("imagenes_chunk"):
-            bloque += "\nImágenes: " + " ".join(c["imagenes_chunk"])
-        bloques.append(bloque)
-    return "\n\n".join(bloques)
+def contexto_llm(fragmentos: list) -> str:
+    """Los fragmentos numerados [1]..[k] con su fuente, sin URLs (ver arriba)."""
+    return "\n\n".join(
+        f"[{n}] ({fuente_chunk(c)})\n{quitar_urls(c.get('texto_completo') or c.get('texto') or '')}"
+        for n, c in enumerate(fragmentos, start=1))
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +175,133 @@ def mantenimiento_del_dia(fecha: str):
                   f"({len(lineas)} en total). Hora de fin · orden · máquina · tarea · clase · "
                   f"duración:\n" + "\n".join(lineas)),
     }
+
+
+# ---------------------------------------------------------------------------
+# Preguntas de cifras: "¿cuántas piezas KO?", "porcentaje de KO", "total de pedidos"...
+#
+# Las cifras del día están en la sección Resumen de cada parte (piezas impresas, KO,
+# pedidos, alarmas, energía...), pero la búsqueda semántica prefiere las tablas de
+# detalle (una fila por pieza KO) y el LLM acaba listando IDs. Si la pregunta pide una
+# cifra, se mete en el contexto el Resumen del día que nombra; si no nombra ninguno,
+# la suma de todos los partes. Los porcentajes los calcula Python: el LLM solo los copia.
+# ---------------------------------------------------------------------------
+
+RE_PIDE_CANTIDAD = re.compile(
+    r"n[uú]mero|cu[aá]nt[oa]s?\b|porcentaje|%|\btotal|resumen|\bratio|\btasa|\bmedia\b|"
+    r"promedio|\bcifras?\b|cantidad|\bsuma", re.I)
+RE_TEMA_RESUMEN = re.compile(
+    r"pieza|\bko\b|\bok\b|impres|estropead|defectu|fallid|calidad|c[aá]mara|pedido|conjunto|"
+    r"alarma|energ[ií]a|\bcoste|kwh|unidades|almac[eé]n|producci|fabricad|tareas?\b|operario", re.I)
+RE_FILA_RESUMEN = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([-\d.,]+)\s*\|\s*([^|]*?)\s*\|\s*$", re.M)
+
+# Filas del Resumen que se usan para los porcentajes
+KO, MEDIDAS = "Piezas KO en la cámara", "Piezas medidas por la cámara"
+IMPRESAS, ESTROPEADAS = "Piezas impresas", "Impresiones estropeadas"
+RECIBIDOS, EXPEDIDOS = "Pedidos recibidos", "Pedidos expedidos por el muelle"
+
+
+def numero_es(texto: str) -> float:
+    """'265,8' -> 265.8; '1.234' -> 1234 (punto de miles, coma decimal)."""
+    texto = texto.strip()
+    if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?", texto):
+        texto = texto.replace(".", "")
+    return float(texto.replace(",", "."))
+
+
+def formato_es(valor: float, decimales: int = 2) -> str:
+    """1234.5 -> '1.234,5' (sin ceros sobrantes: 265.8 -> '265,8', no '265,80')."""
+    if float(valor).is_integer():
+        decimales = 0
+    t = f"{valor:,.{decimales}f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return t.rstrip("0").rstrip(",") if "," in t else t
+
+
+def porcentaje(parte: float, total: float) -> str:
+    return f"{formato_es(100 * parte / total)} % ({formato_es(parte)} de {formato_es(total)})" if total else "sin datos"
+
+
+def leer_resumen(texto: str) -> dict:
+    """Tabla 'Qué | Cuánto | Unidad' del Resumen -> {qué: (valor, unidad)}."""
+    filas = {}
+    for que, cuanto, unidad in RE_FILA_RESUMEN.findall(texto or ""):
+        try:
+            filas[que] = (numero_es(cuanto), unidad)
+        except ValueError:
+            continue    # la fila de cabecera y las de separación
+    return filas
+
+
+def lineas_porcentajes(filas: dict) -> list:
+    v = {k: x[0] for k, x in filas.items()}
+    lineas = []
+    if MEDIDAS in v and KO in v:
+        lineas.append(f"- Porcentaje de piezas KO (KO / medidas por la cámara): {porcentaje(v[KO], v[MEDIDAS])}")
+        lineas.append(f"- Porcentaje de piezas OK: {porcentaje(v[MEDIDAS] - v[KO], v[MEDIDAS])}")
+    if IMPRESAS in v and ESTROPEADAS in v:
+        intentos = v[IMPRESAS] + v[ESTROPEADAS]
+        lineas.append(f"- Porcentaje de impresiones estropeadas (estropeadas / (impresas + estropeadas)): "
+                      f"{porcentaje(v[ESTROPEADAS], intentos)}")
+    if RECIBIDOS in v and EXPEDIDOS in v:
+        lineas.append(f"- Pedidos expedidos respecto a los recibidos: {porcentaje(v[EXPEDIDOS], v[RECIBIDOS])}")
+    return lineas
+
+
+def resumen_de_partes(fecha=None):
+    """
+    El Resumen del parte de ese día, o la suma de los de todos los días si no hay fecha,
+    con los porcentajes ya calculados, como un fragmento. None si no hay resúmenes.
+    """
+    filtros = [{"wildcard": {"ruta.keyword": "Parte del * > Resumen"}}]
+    if fecha:
+        filtros.append({"term": {"fecha": fecha}})
+    r = ES.search(index=nombre_indice(EMBEDDING_CHAT), size=1000, sort=[{"fecha": "asc"}],
+                  source=["texto", "fecha", "estado_parte", "titulo_doc", "url", "url_seccion", "doc_id"],
+                  query={"bool": {"filter": filtros}})
+    dias = {}
+    for h in r["hits"]["hits"]:   # un parte por día; si hubiera duplicados, vale el primero
+        s = h["_source"]
+        if (filas := leer_resumen(s.get("texto"))) and s.get("fecha") not in dias:
+            dias[s.get("fecha")] = (s, filas)
+    if not dias:
+        return None
+
+    if fecha:
+        s, filas = dias[fecha]
+        titulo = s.get("titulo_doc") or f"Parte del {fecha}"
+        abierto = " (parte del día en curso, aún abierto: las cifras pueden cambiar)" \
+            if s.get("estado_parte") == "abierto" else ""
+        texto = (f"Resumen del {fecha}{abierto}:\n"
+                 + "\n".join(f"- {q}: {formato_es(v)} {u}" for q, (v, u) in filas.items())
+                 + "\nCalculado a partir del resumen:\n" + "\n".join(lineas_porcentajes(filas)))
+        return {"doc_id": s.get("doc_id"), "fecha": fecha, "titulo_doc": titulo,
+                "ruta": f"{titulo} > Resumen", "url_seccion": s.get("url_seccion") or s.get("url"),
+                "texto": texto, "es_resumen_partes": True}
+
+    # Sin fecha: suma de todos los partes, y una línea por día con lo de calidad
+    totales = {}
+    for _, filas in dias.values():
+        for q, (v, u) in filas.items():
+            total, _u = totales.get(q, (0.0, u))
+            totales[q] = (total + v, u)
+    fechas = sorted(dias)
+    abiertos = [f for f in fechas if dias[f][0].get("estado_parte") == "abierto"]
+    nota = f" El parte del {', '.join(abiertos)} aún está abierto: sus cifras pueden cambiar." if abiertos else ""
+    por_dia = []
+    for f in fechas:
+        v = {k: x[0] for k, x in dias[f][1].items()}
+        por_dia.append(f"- {f}: {formato_es(v.get(IMPRESAS, 0))} impresas, "
+                       f"{formato_es(v.get(ESTROPEADAS, 0))} estropeadas, "
+                       f"{formato_es(v.get(MEDIDAS, 0))} medidas, {formato_es(v.get(KO, 0))} KO "
+                       f"({porcentaje(v.get(KO, 0), v.get(MEDIDAS, 0)).split(' (')[0]} KO)")
+    texto = (f"Suma de los resúmenes de todos los partes: {len(fechas)} días, del {fechas[0]} "
+             f"al {fechas[-1]}.{nota}\n"
+             + "\n".join(f"- {q} (total): {formato_es(v)} {u}" for q, (v, u) in totales.items())
+             + "\nCalculado a partir de los totales:\n" + "\n".join(lineas_porcentajes(totales))
+             + "\nCalidad por día:\n" + "\n".join(por_dia))
+    return {"doc_id": "resumen-partes", "titulo_doc": "Resumen de todos los partes",
+            "ruta": f"Partes del {fechas[0]} al {fechas[-1]} > Resumen (suma)",
+            "url_seccion": "", "texto": texto, "es_resumen_partes": True}
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +376,17 @@ def responder(pregunta: str, historial: list = None) -> dict:
         log.info("Mantenimiento del %s: %d órdenes en el contexto", fecha, n_ordenes)
     else:
         n_ordenes = 0
-    contexto = contexto_con_imagenes(fragmentos)
+
+    # Pide una cifra (número, total, porcentaje...): el Resumen del día, o la suma de todos
+    if RE_PIDE_CANTIDAD.search(busqueda) and RE_TEMA_RESUMEN.search(busqueda):
+        dia = fecha_de_la_pregunta(busqueda)
+        if resumen := resumen_de_partes(dia):
+            # Sin fecha la suma ya lleva todos los días: fuera los Resumen sueltos
+            otros = [c for c in fragmentos if not c.get("es_resumen_partes") and
+                     not (c.get("ruta", "").endswith("> Resumen") and (not dia or c.get("fecha") == dia))]
+            fragmentos = [resumen] + otros[:TOP_K_CHAT - 1]
+            log.info("Cifras: resumen %s en el contexto", dia or "de todos los partes")
+    contexto = contexto_llm(fragmentos)
     # La conversación anterior va como turnos previos; los fragmentos, solo en la pregunta actual
     pregunta_llm = pregunta if busqueda == pregunta else f"{pregunta}\n(Es decir: {busqueda})"
     mensajes_chat = [
@@ -322,8 +398,7 @@ def responder(pregunta: str, historial: list = None) -> dict:
     # Una lista larga necesita más salida: ~60 tokens por orden (hay días con más de 100)
     max_tokens = max(MAX_TOKENS_CHAT, 200 + 60 * n_ordenes)
     r = preguntar_llm(LLM_CHAT, mensajes_chat, max_tokens=max_tokens)
-    respuesta = corregir_urls(r["respuesta"] or ABSTENCION,
-                              urls_validas(contexto, fragmentos), base_planta(fragmentos))
+    respuesta = quitar_urls(r["respuesta"] or "") or ABSTENCION
     fuentes = [{
         "n": n,
         "fuente": fuente_chunk(c),
