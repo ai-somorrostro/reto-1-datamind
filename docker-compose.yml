@@ -151,14 +151,14 @@ services:
 
 
   vllm:
-    image: docker.io/vllm/vllm-openai:v0.34.0   # 0.32+ para los LLMs del benchmark del chat
+    image: docker.io/vllm/vllm-openai:v0.34.0  
     container_name: nf-vllm
     restart: unless-stopped
     ports:
       - "8000:8000"
     command: >
       --model ${LLM_MODELO:-turintech/Nemotron-3.5-Bolt-E4B-Artemis-W4A16}
-      --max-model-len 4096
+      --max-model-len ${VLLM_MAX_LEN:-16384}
       --gpu-memory-utilization ${VLLM_GPU_MEMORIA:-0.5}
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
@@ -179,6 +179,37 @@ services:
       retries: 10
       start_period: 900s   # margen para la primera descarga del modelo
 
+  # ----------------------------------------------------------------------------
+  # 8. CHATBOT DEL RAG (interfaz web para el usuario: chat.py + chat.html)
+  # ----------------------------------------------------------------------------
+  chat:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: nf-chat
+    restart: unless-stopped
+    working_dir: /app
+    command: uv run --frozen --no-dev python -u chat.py
+    ports:
+      - "${CHAT_PUERTO:-8501}:8501"
+    env_file:
+      - .env
+    environment:
+      LLM_URL: http://vllm:8000/v1     # el vLLM del compose, no localhost del contenedor
+      CHAT_PUERTO: 8501
+      UV_PROJECT_ENVIRONMENT: /opt/venv
+    volumes:
+      - .:/app
+      - uv_venv:/opt/venv
+      # el embedding nemotron3-1b ya descargado en la máquina (así no se vuelve a bajar)
+      - ${HOME}/.cache/huggingface:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    depends_on:
+      vllm:
 # ----------------------------------------------------------------------------
   # VISUALIZACIÓN DE TELEMETRÍA Y DATOS (Grafana)
   # ----------------------------------------------------------------------------
@@ -201,9 +232,9 @@ services:
       postgres:
         condition: service_healthy
 
-# ==============================================================================
+# -----------------------------------------------------------------------------
 # VOLÚMENES PERSISTENTES
-# ==============================================================================
+# -----------------------------------------------------------------------------
 volumes:
   kafka_data:
   pg_data:
