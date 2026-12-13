@@ -1,0 +1,182 @@
+{
+  "uid": "smartek-operarios",
+  "title": "1. Operarios - Planta en Tiempo Real",
+  "tags": ["smartek", "operarios", "tiempo-real"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "5s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "maquina",
+        "label": "Máquina",
+        "type": "query",
+        "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+        "query": "SELECT maquina_id FROM public.maquinas WHERE activa = true ORDER BY maquina_id;",
+        "refresh": 1,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Alarmas Activas (Sin Resolver)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT COUNT(*) AS activas FROM public.alarmas WHERE fecha_resolucion IS NULL AND maquina_id ~ '^(${maquina:pipe})$';",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Máquinas Produciendo Ahora",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "WITH ultimos AS (SELECT DISTINCT ON (maquina_id) maquina_id, UPPER(estado_maquina) AS estado FROM public.telemetria_cruda WHERE \"timestamp\" >= NOW() - INTERVAL '15 minutes' AND maquina_id ~ '^(${maquina:pipe})$' ORDER BY maquina_id, \"timestamp\" DESC) SELECT COUNT(*) FILTER (WHERE estado IN ('PRINTING', 'RUNNING')) AS produciendo FROM ultimos;",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "steps": [{ "color": "blue", "value": null }] } } }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Máquinas en Error",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "WITH ultimos AS (SELECT DISTINCT ON (maquina_id) maquina_id, UPPER(estado_maquina) AS estado FROM public.telemetria_cruda WHERE \"timestamp\" >= NOW() - INTERVAL '15 minutes' AND maquina_id ~ '^(${maquina:pipe})$' ORDER BY maquina_id, \"timestamp\" DESC) SELECT COUNT(*) FILTER (WHERE estado = 'ERROR') AS en_error FROM ultimos;",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Velocidad Media Operación (%)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "WITH ultimos AS (SELECT DISTINCT ON (maquina_id) maquina_id, velocidad_porcentaje FROM public.telemetria_cruda WHERE \"timestamp\" >= NOW() - INTERVAL '15 minutes' AND maquina_id ~ '^(${maquina:pipe})$' AND velocidad_porcentaje IS NOT NULL ORDER BY maquina_id, \"timestamp\" DESC) SELECT COALESCE(ROUND(AVG(velocidad_porcentaje), 0), 0) AS velocidad FROM ultimos;",
+          "format": "table",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Estado Instantáneo por Máquina",
+      "gridPos": { "h": 8, "w": 11, "x": 0, "y": 4 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT m.maquina_id AS \"Máquina\", m.ubicacion AS \"Celda\", COALESCE(t.estado_maquina, 'SIN_DATOS_RECIENTES') AS \"Estado\", t.temperatura_extrusor AS \"Extrusor (°C)\", t.temperatura_cama AS \"Cama (°C)\", t.consumo_watts AS \"Potencia (W)\", t.velocidad_porcentaje AS \"Velocidad (%)\", t.\"timestamp\" AS \"Última Lectura\" FROM public.maquinas m LEFT JOIN LATERAL (SELECT estado_maquina, temperatura_extrusor, temperatura_cama, consumo_watts, velocidad_porcentaje, \"timestamp\" FROM public.telemetria_cruda tc WHERE tc.maquina_id = m.maquina_id ORDER BY tc.\"timestamp\" DESC LIMIT 1) t ON true WHERE m.activa = true AND m.maquina_id ~ '^(${maquina:pipe})$' ORDER BY m.maquina_id;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Bandeja de Alarmas Activas (Pendientes de Resolución)",
+      "gridPos": { "h": 8, "w": 13, "x": 11, "y": 4 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT fecha_inicio AS \"Inicio\", maquina_id AS \"Máquina\", severidad AS \"Severidad\", codigo_hms AS \"Código HMS\", descripcion AS \"Descripción\", ROUND(EXTRACT(EPOCH FROM (NOW() - fecha_inicio)) / 60.0, 1) AS \"Minutos Abierta\" FROM public.alarmas WHERE fecha_resolucion IS NULL AND maquina_id ~ '^(${maquina:pipe})$' ORDER BY fecha_inicio DESC LIMIT 50;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Temperatura Extrusor y Cama (°C) - Tiempo Real",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT $__timeGroupAlias(\"timestamp\", $__interval), maquina_id || ' - Extrusor' AS metric, AVG(temperatura_extrusor) AS valor FROM public.telemetria_cruda WHERE $__timeFilter(\"timestamp\") AND maquina_id ~ '^(${maquina:pipe})$' AND temperatura_extrusor IS NOT NULL GROUP BY 1, 2 ORDER BY 1;",
+          "format": "time_series",
+          "refId": "A"
+        },
+        {
+          "rawSql": "SELECT $__timeGroupAlias(\"timestamp\", $__interval), maquina_id || ' - Cama' AS metric, AVG(temperatura_cama) AS valor FROM public.telemetria_cruda WHERE $__timeFilter(\"timestamp\") AND maquina_id ~ '^(${maquina:pipe})$' AND temperatura_cama IS NOT NULL GROUP BY 1, 2 ORDER BY 1;",
+          "format": "time_series",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "celsius" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Consumo Instantáneo por Máquina (W)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT $__timeGroupAlias(\"timestamp\", $__interval), maquina_id AS metric, AVG(consumo_watts) AS watts FROM public.telemetria_cruda WHERE $__timeFilter(\"timestamp\") AND maquina_id ~ '^(${maquina:pipe})$' AND consumo_watts IS NOT NULL GROUP BY 1, 2 ORDER BY 1;",
+          "format": "time_series",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "watt" } }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Lotes / Pedidos en Turno (EN_CURSO / PENDIENTE)",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 20 },
+      "datasource": { "type": "postgres", "uid": "smartek-postgres" },
+      "targets": [
+        {
+          "rawSql": "SELECT p.process_id AS \"Lote\", p.modelo_pieza AS \"Modelo\", p.estado AS \"Estado\", COUNT(pp.pieza_id) FILTER (WHERE pp.resultado = 'OK') AS \"OK\", COUNT(pp.pieza_id) FILTER (WHERE pp.resultado = 'KO') AS \"KO\", p.cantidad_objetivo AS \"Objetivo\", GREATEST(COALESCE(p.cantidad_objetivo, 0) - COUNT(pp.pieza_id) FILTER (WHERE pp.resultado = 'OK'), 0) AS \"Restantes\", p.fecha_inicio AS \"Inicio\" FROM public.pedidos p LEFT JOIN public.produccion_piezas pp ON p.process_id = pp.process_id WHERE p.estado IN ('EN_CURSO', 'PENDIENTE') GROUP BY p.process_id, p.modelo_pieza, p.estado, p.cantidad_objetivo, p.fecha_inicio ORDER BY p.estado, p.fecha_inicio DESC NULLS LAST;",
+          "format": "table",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

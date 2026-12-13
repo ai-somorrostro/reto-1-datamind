@@ -210,14 +210,35 @@ services:
               capabilities: [gpu]
     depends_on:
       vllm:
+# ----------------------------------------------------------------------------
+  # VISUALIZACIÓN DE TELEMETRÍA Y DATOS (Grafana)
+  # ----------------------------------------------------------------------------
+  grafana:
+    image: docker.io/grafana/grafana-oss:13.0.2
+    container_name: nf-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      postgres:
         condition: service_healthy
 
-# ==============================================================================
+# -----------------------------------------------------------------------------
 # VOLÚMENES PERSISTENTES
-# ==============================================================================
+# -----------------------------------------------------------------------------
 volumes:
   kafka_data:
   pg_data:
   prefect_data:
   uv_venv:
   hf_cache:
+  grafana_data:
