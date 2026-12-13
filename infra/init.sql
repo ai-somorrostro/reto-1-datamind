@@ -114,3 +114,5 @@ CREATE INDEX idx_telemetria_ts ON public.telemetria_cruda USING btree ("timestam
 
 -- Acelera las consultas analíticas filtradas por tipo de resumen (HORARIO/DIARIO) y rango de fechas
 CREATE INDEX idx_indicadores_ventana ON public.indicadores_resumen USING btree (granularidad, ventana_inicio);
+-- Acelera las consultas de última lectura por máquina en tiempo real (Grafana Operarios)
+CREATE INDEX IF NOT EXISTS idx_telemetria_maquina_ts ON public.telemetria_cruda USING btree (maquina_id, "timestamp" DESC);
