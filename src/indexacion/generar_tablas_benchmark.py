@@ -87,7 +87,7 @@ def main() -> None:
     md = f"""# Benchmark de embeddings
 
 {detalle.height} preguntas generadas con un LLM sobre {n_chunks} chunks
-(manual, documentos y wiki). Generado con `src/indexacion/generar_tablas_benchmark.py`.
+(manual, documentos, wiki y partes). Generado con `src/indexacion/generar_tablas_benchmark.py`.
 
 ## Tabla A. Embeddings: búsqueda por vector (formato g5)
 

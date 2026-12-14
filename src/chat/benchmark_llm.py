@@ -1,6 +1,6 @@
 """
 Benchmark de LLMs para el chat (Fase 3, como el chats.ipynb del grupo g5), con el
-embedding ganador fijo: nemotron3-1b + hibrido_codigos, top-5.
+embedding del chat fijo (EMBEDDING_CHAT): embeddinggemma + hibrido_codigos, top-5.
 
 Pasos (se puede cortar y relanzar: cada paso se salta lo que ya está hecho):
   1. Retrieval: para cada pregunta, los 5 chunks que recupera el embedding.
@@ -56,8 +56,8 @@ MODELOS_LLM = {
     # (Ampere) va con los kernels Marlin. No hay versión AWQ de este modelo.
     "Nemotron-3.5-4B-W4A16": ("turintech/Nemotron-3.5-Bolt-E4B-Artemis-W4A16", "4B (INT4)",
                               "W4A16 (MLP en INT4, resto BF16)"),
-#    "Ornith-1.5-9B": ("ornith-ai/Ornith-1.5-9B", "9B"),
-#    "Ornith-1.5-35B-A3B-AWQ": ("ulkaa/Ornith-1.5-35B-A3B-AWQ-INT4", "35B (3B activos, INT4)"),
+    "Ornith-1.5-9B": ("ornith-ai/Ornith-1.5-9B", "9B"),
+    "Ornith-1.5-35B-A3B-AWQ": ("ulkaa/Ornith-1.5-35B-A3B-AWQ-INT4", "35B (3B activos, INT4)"),
 }
 
 

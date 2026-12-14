@@ -34,7 +34,7 @@ log = logging.getLogger("indexar")
 
 # de embeddings y el que usa el chat para buscar (EMBEDDING_CHAT en src/chat/herramientas_chat.py):
 # si se cambia aquí, hay que cambiarlo también allí o el chat no verá lo nuevo.
-MODELOS_INDEXAR = ["nemotron3-1b"]
+MODELOS_INDEXAR = ["embeddinggemma"]
 RECREAR = False                 # True: borra el índice y recalcula todos los embeddings
 BORRAR_HUERFANOS = True         # borra del índice los chunks que ya no están en los JSONL
 

@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import warnings
+from datetime import date, timedelta
 
 from dotenv import load_dotenv
 from elasticsearch import AuthorizationException, Elasticsearch
@@ -276,6 +277,64 @@ def codigos_alarma_en(texto: str) -> set:
     return {c for c in codigos_en(texto) if RE_HMS.fullmatch(c) or re.fullmatch(r"[A-Z]+-[EW]\d{2}", c)}
 
 
+# Fechas en las preguntas, para buscar solo en los partes de ese día:
+#   "28 de noviembre", "28 de noviembre de 2026", "28/11", "28/11/2026", "2026-11-28",
+#   "hoy", "ayer", "anteayer".
+MESES = {m: i for i, m in enumerate(
+    "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre"
+    .split(), start=1)}
+RE_FECHA_TEXTO = re.compile(r"\b(\d{1,2}) de (" + "|".join(MESES) + r")(?: de(?:l)? (\d{4}))?\b", re.I)
+RE_FECHA_BARRA = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2}|\d{4}))?\b")
+RE_FECHA_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+RE_FECHA_RELATIVA = re.compile(r"\b(hoy|ayer|anteayer)\b", re.I)
+
+
+def fechas_en(texto: str, hoy: date = None) -> list:
+    """
+    Fechas de un texto en ISO ('2026-11-28'). Sin año, la más reciente que no sea
+    futura: el 28/11 preguntado en enero es el del año anterior.
+    """
+    hoy = hoy or date.today()
+    encontradas = []
+
+    def anadir(anio, mes, dia):
+        try:
+            if anio is None:
+                f = date(hoy.year, mes, dia)
+                if f > hoy:
+                    f = date(hoy.year - 1, mes, dia)
+            else:
+                f = date(anio + 2000 if anio < 100 else anio, mes, dia)
+        except ValueError:                     # 31/02, 7/15 (no es una fecha)...
+            return
+        encontradas.append(f.isoformat())
+
+    for d, mes, a in RE_FECHA_TEXTO.findall(texto):
+        anadir(int(a) if a else None, MESES[mes.lower()], int(d))
+    for d, m, a in RE_FECHA_BARRA.findall(texto):
+        anadir(int(a) if a else None, int(m), int(d))
+    for a, m, d in RE_FECHA_ISO.findall(texto):
+        anadir(int(a), int(m), int(d))
+    for palabra in RE_FECHA_RELATIVA.findall(texto):
+        dias = {"hoy": 0, "ayer": 1, "anteayer": 2}[palabra.lower()]
+        encontradas.append((hoy - timedelta(days=dias)).isoformat())
+    return sorted(set(encontradas))
+
+
+def filtro_fecha(pregunta: str, hoy: date = None):
+    """
+    Filtro de Elasticsearch si la pregunta lleva una fecha: de los partes, solo los
+    chunks de ese día. Los chunks sin fecha (manual, documentos, wiki y el índice de
+    los partes) se quedan, para no perder lo que no es un parte. None si no hay fecha.
+    """
+    fechas = fechas_en(pregunta, hoy)
+    if not fechas:
+        return None
+    return {"bool": {"should": [{"terms": {"fecha": fechas}},
+                                {"bool": {"must_not": {"exists": {"field": "fecha"}}}}],
+                     "minimum_should_match": 1}}
+
+
 def huella(texto: str) -> str:
     """sha256 del texto que se vectoriza: si no cambia, no hace falta recalcular el embedding."""
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
@@ -337,18 +396,27 @@ def calcular_embeddings(modelo, textos: list) -> list:
 #   - bm25:    por palabras sobre texto_completo (no depende del modelo).
 #   - hibrido: fusión RRF de las dos listas. Se hace aquí en Python para no
 #              depender de la licencia de Elasticsearch (el retriever rrf es de pago).
+#   - hibrido e hibrido_codigos: si la pregunta lleva una fecha ("el 28 de noviembre",
+#     "ayer"), de los partes solo se buscan los de ese día (filtro_fecha). vector y bm25
+#     solos no filtran: son la referencia del benchmark.
 # ---------------------------------------------------------------------------
 
-def buscar_vector(es: Elasticsearch, indice: str, vector: list, k: int = 10) -> list:
-    r = es.search(index=indice, size=k, source=False,
-                  knn={"field": "embedding", "query_vector": vector, "k": k,
-                       "num_candidates": max(100, k * 10)})
+def buscar_vector(es: Elasticsearch, indice: str, vector: list, k: int = 10,
+                  filtro: dict = None) -> list:
+    knn = {"field": "embedding", "query_vector": vector, "k": k,
+           "num_candidates": max(100, k * 10)}
+    if filtro:
+        knn["filter"] = filtro        # se aplica antes del kNN: los k vecinos ya cumplen el filtro
+    r = es.search(index=indice, size=k, source=False, knn=knn)
     return [h["_id"] for h in r["hits"]["hits"]]
 
 
-def buscar_bm25(es: Elasticsearch, indice: str, pregunta: str, k: int = 10) -> list:
-    r = es.search(index=indice, size=k, source=False,
-                  query={"multi_match": {"query": pregunta, "fields": ["texto_completo"]}})
+def buscar_bm25(es: Elasticsearch, indice: str, pregunta: str, k: int = 10,
+                filtro: dict = None) -> list:
+    r = es.search(index=indice, size=k, source=False, query={"bool": {
+        "must": [{"multi_match": {"query": pregunta, "fields": ["texto_completo"]}}],
+        "filter": [filtro] if filtro else [],
+    }})
     return [h["_id"] for h in r["hits"]["hits"]]
 
 
@@ -371,19 +439,26 @@ PESO_CODIGOS = 2.0    # peso de la lista "por código" en la fusión (vector y b
 
 def buscar_hibrido(es: Elasticsearch, indice: str, vector: list, pregunta: str,
                    k: int = 10) -> list:
-    """Vector + BM25 fusionados con RRF."""
-    return fusion_rrf([buscar_vector(es, indice, vector, CANDIDATOS_RRF),
-                       buscar_bm25(es, indice, pregunta, CANDIDATOS_RRF)], k)
+    """Vector + BM25 fusionados con RRF. Si la pregunta lleva fecha, filtro_fecha."""
+    filtro = filtro_fecha(pregunta)
+    return fusion_rrf([buscar_vector(es, indice, vector, CANDIDATOS_RRF, filtro),
+                       buscar_bm25(es, indice, pregunta, CANDIDATOS_RRF, filtro)], k)
 
 
 def buscar_por_codigos(es: Elasticsearch, indice: str, pregunta: str, codigos: set,
-                       k: int = 50) -> list:
+                       k: int = 50, filtro: dict = None) -> list:
     """
-    Chunks cuyo campo codigos_alarma contiene alguno de los códigos (coincidencia exacta).
+    Chunks que llevan alguno de los códigos (coincidencia exacta), en su texto
+    (codigos_alarma) o como código de su página (codigo_principal). Hace falta el
+    segundo: en la wiki el código de la incidencia solo va en el título, así que las
+    secciones de esa página (causas, resolución...) tienen codigos_alarma vacío.
     Entre ellos, primero los que más se parecen a la pregunta por palabras.
     """
+    codigos = sorted(codigos)
     r = es.search(index=indice, size=k, source=False, query={"bool": {
-        "filter": [{"terms": {"codigos_alarma": sorted(codigos)}}],
+        "filter": [{"bool": {"should": [{"terms": {"codigos_alarma": codigos}},
+                                        {"terms": {"codigo_principal": codigos}}],
+                             "minimum_should_match": 1}}] + ([filtro] if filtro else []),
         "should": [{"multi_match": {"query": pregunta, "fields": ["texto_completo"]}}],
     }})
     return [h["_id"] for h in r["hits"]["hits"]]
@@ -397,12 +472,13 @@ def buscar_hibrido_codigos(es: Elasticsearch, indice: str, vector: list, pregunt
     peso. Sirve para la wiki, donde cientos de chunks casi iguales solo se diferencian
     en el código y el embedding no los distingue. Sin códigos, es igual que el híbrido.
     """
-    listas = [buscar_vector(es, indice, vector, CANDIDATOS_RRF),
-              buscar_bm25(es, indice, pregunta, CANDIDATOS_RRF)]
+    filtro = filtro_fecha(pregunta)
+    listas = [buscar_vector(es, indice, vector, CANDIDATOS_RRF, filtro),
+              buscar_bm25(es, indice, pregunta, CANDIDATOS_RRF, filtro)]
     pesos = [1.0, 1.0]
     codigos = codigos_alarma_en(pregunta)
     if codigos:
-        listas.append(buscar_por_codigos(es, indice, pregunta, codigos, CANDIDATOS_RRF))
+        listas.append(buscar_por_codigos(es, indice, pregunta, codigos, CANDIDATOS_RRF, filtro))
         pesos.append(PESO_CODIGOS)
     return fusion_rrf(listas, k, pesos=pesos)
 
