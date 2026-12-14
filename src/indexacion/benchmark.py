@@ -27,9 +27,17 @@ Salida (datos/benchmark/):
   - resultados_embedding.csv: una fila por modelo y modo.
   - detalle_embedding.csv:    por pregunta, el puesto del chunk correcto en cada modelo/modo.
 
+Las preguntas marcadas con "descartada" en preguntas_generadas.jsonl no se usan
+(ver generar_preguntas.py --marcar-ambiguas).
+
 Uso (sin parámetros: todos los modelos de MODELOS_BENCHMARK y todos los MODOS):
   uv run python src/indexacion/benchmark.py
+Si solo han cambiado las preguntas activas (p. ej. al descartar algunas), las
+métricas se pueden rehacer con el detalle ya guardado, sin reindexar ni buscar:
+  uv run python src/indexacion/benchmark.py --recalcular
 """
+
+import argparse
 
 import gc
 import json
@@ -79,7 +87,8 @@ def leer_preguntas() -> list:
     if not os.path.exists(PREGUNTAS):
         raise SystemExit(f"No existe {PREGUNTAS}. Ejecuta antes generar_preguntas.py")
     with open(PREGUNTAS, encoding="utf-8") as f:
-        return [json.loads(l) for l in f if l.strip()]
+        preguntas = [json.loads(l) for l in f if l.strip()]
+    return [p for p in preguntas if not p.get("descartada")]
 
 
 def es_indice(doc_id: str) -> bool:
@@ -272,6 +281,34 @@ def main() -> None:
         log.warning("Modelos que han fallado: %s", ", ".join(fallidos))
 
 
+def recalcular() -> None:
+    """
+    Rehace resultados_embedding.csv a partir de detalle_embedding.csv (el puesto de
+    cada pregunta en cada modelo y modo), quedándose solo con las preguntas activas.
+    Indexado, VRAM y latencia no dependen de las preguntas: se conservan.
+    """
+    preguntas = leer_preguntas()
+    ids = [p["id"] for p in preguntas]
+    detalle = pl.read_csv(DETALLE)
+    detalle = detalle.filter(pl.col("id").is_in(ids))
+    if detalle["id"].to_list() != ids:
+        raise SystemExit("El detalle no tiene todas las preguntas activas: lanza el benchmark completo")
+
+    filas = []
+    for fila in pl.read_csv(RESULTADOS).iter_rows(named=True):
+        columna = "bm25" if fila["Modo"] == "bm25" else f"{fila['Modelo']} | {fila['Modo']}"
+        if columna not in detalle.columns:
+            log.warning("  %s no está en el detalle: se deja como estaba", columna)
+            filas.append(fila)
+            continue
+        puestos, puestos_doc = detalle[columna].to_list(), detalle[f"{columna} (doc)"].to_list()
+        filas.append({**fila, **metricas(puestos), **metricas(puestos_doc, " (doc)"),
+                      **recall5_por_fuente(preguntas, puestos)})
+    pl.DataFrame(filas).sort(["Recall@5", "MRR@10"], descending=True).write_csv(RESULTADOS)
+    detalle.write_csv(DETALLE)
+    log.info("Recalculado con %d preguntas en %s", len(preguntas), DIR_BENCHMARK)
+
+
 def guardar(filas: list, detalle: dict, preguntas: list) -> None:
     """
     Añade los resultados de un modelo a los CSV. Si el modelo (o bm25) ya estaba
@@ -309,4 +346,10 @@ def fusionar_por_pregunta(ruta: str, base: dict, nuevas: dict) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Benchmark de modelos de embedding")
+    parser.add_argument("--recalcular", action="store_true",
+                        help="rehace las métricas con el detalle guardado, sin reindexar ni buscar")
+    if parser.parse_args().recalcular:
+        recalcular()
+    else:
+        main()

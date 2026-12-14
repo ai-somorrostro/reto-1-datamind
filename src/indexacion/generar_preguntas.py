@@ -20,13 +20,21 @@ del grupo g5): una pregunta por chunk, guardando el chunk_id del que sale.
   - Se puede cortar y relanzar: añade al fichero y se salta los chunks que ya
     tienen pregunta.
   - Semilla fija: con los mismos chunks salen siempre los mismos elegidos.
+  - Partes diarios: la pregunta tiene que decir el día o llevar una orden de
+    mantenimiento (OM-...). "¿Qué orden se hizo en la Impresora 2?" la responden
+    docenas de partes y no sirve para medir; se rechaza como un código inventado.
 
 Salida: datos/benchmark/preguntas_generadas.jsonl
   {"id", "fuente", "chunk_id", "tipo", "pregunta", "texto", "modelo_llm"}
 
 Uso (sin parámetros: PREGUNTAS_POR_FUENTE preguntas de cada una de las FUENTES):
   uv run python src/indexacion/generar_preguntas.py
+Para marcar como descartadas ("descartada": true) las ya generadas que no cumplen
+la regla de los partes (no se borran: si no, se volverían a generar):
+  uv run python src/indexacion/generar_preguntas.py --marcar-ambiguas
 """
+
+import argparse
 
 import json
 import logging
@@ -37,7 +45,7 @@ from collections import defaultdict
 
 import requests
 
-from herramientas_indexacion import FUENTES, RAIZ, codigos_en, leer_chunks
+from herramientas_indexacion import FUENTES, RAIZ, codigos_en, fechas_en, leer_chunks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("generar_preguntas")
@@ -66,8 +74,11 @@ PROMPT = (
     "los valores ni los límites que da el fragmento.\n"
     "- Si usas un código (de alarma, de máquina, de documento), cópialo exactamente como "
     "aparece en el fragmento. No inventes códigos que no estén en él.\n"
+    "- Si es de un parte diario, di el día (p. ej. \"el 28 de noviembre\"), salvo que "
+    "preguntes por una orden de mantenimiento (OM-...).\n"
     "Responde solo con la pregunta, en una línea, empezando por ¿ y terminando en ?"
 )
+RE_ORDEN = re.compile(r"\bOM-\d+\b", re.I)
 
 
 def tipo_chunk(c: dict) -> str:
@@ -126,6 +137,28 @@ def codigos_inventados(pregunta: str, texto_completo: str) -> set:
     return codigos_en(pregunta) - codigos_en(texto_completo)
 
 
+def ambigua(pregunta: str, fuente: str, tipo: str) -> bool:
+    """Pregunta de un parte diario sin día ni orden de mantenimiento: la responden muchos partes."""
+    return (fuente == "partes" and tipo == "parte_diario"
+            and not fechas_en(pregunta) and not RE_ORDEN.search(pregunta))
+
+
+def marcar_ambiguas() -> None:
+    """Marca con "descartada": true las preguntas ya generadas que son ambiguas."""
+    with open(SALIDA, encoding="utf-8") as f:
+        preguntas = [json.loads(l) for l in f if l.strip()]
+    marcadas = 0
+    for p in preguntas:
+        if not p.get("descartada") and ambigua(p["pregunta"], p["fuente"], p["tipo"]):
+            p["descartada"], p["motivo"] = True, "parte sin día ni orden de mantenimiento"
+            marcadas += 1
+    with open(SALIDA, "w", encoding="utf-8") as f:
+        for p in preguntas:
+            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    activas = sum(1 for p in preguntas if not p.get("descartada"))
+    log.info("%d marcadas como descartadas; quedan %d de %d", marcadas, activas, len(preguntas))
+
+
 def generar_pregunta(chunk: dict) -> str:
     """
     Pide la pregunta al LLM y la valida. Si no vale (formato o códigos inventados),
@@ -140,6 +173,9 @@ def generar_pregunta(chunk: dict) -> str:
         if inventados:
             log.warning("  %s: códigos que no están en el chunk %s -> %s",
                         chunk["chunk_id"], sorted(inventados), pregunta)
+            continue
+        if ambigua(pregunta, chunk["fuente"], tipo_chunk(chunk)):
+            log.warning("  %s: parte sin día ni orden -> %s", chunk["chunk_id"], pregunta)
             continue
         return pregunta
     return ""
@@ -186,4 +222,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Preguntas del benchmark de embeddings")
+    parser.add_argument("--marcar-ambiguas", action="store_true",
+                        help="marca como descartadas las preguntas ya generadas que son ambiguas")
+    if parser.parse_args().marcar_ambiguas:
+        marcar_ambiguas()
+    else:
+        main()

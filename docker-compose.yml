@@ -199,7 +199,7 @@ services:
     volumes:
       - .:/app
       - uv_venv:/opt/venv
-      # el embedding nemotron3-1b ya descargado en la máquina (así no se vuelve a bajar)
+      # el embedding embeddinggemma ya descargado en la máquina (así no se vuelve a bajar)
       - ${HOME}/.cache/huggingface:/root/.cache/huggingface
     deploy:
       resources:
