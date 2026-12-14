@@ -2,7 +2,8 @@
 Piezas del RAG que comparten el chat y el benchmark de LLMs (benchmark_llm.py):
 
   - Retrieval: el ganador del benchmark de embeddings (src/indexacion/benchmark.py):
-    nemotron3-1b con búsqueda hibrido_codigos (Recall@5 = 0.85), top-5.
+    embeddinggemma con búsqueda hibrido_codigos (Recall@5 = 0.80), top-5. Empata con
+    nemotron3-1b en el total, gana en la wiki y usa la mitad de VRAM (necesita HF_TOKEN).
   - Contexto: los chunks numerados [1]..[5], con su documento y sección, para que el
     LLM pueda citarlos.
   - Prompt: responde solo con los fragmentos, dice ABSTENCION si no está y cita [n].
@@ -28,8 +29,8 @@ LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 # LLM del chat, elegido en el benchmark (datos/benchmark/llm/resultados_llm.md): misma
 LLM_CHAT = os.getenv("LLM_MODELO", "turintech/Nemotron-3.5-Bolt-E4B-Artemis-W4A16")
 
-EMBEDDING_CHAT = "nemotron3-1b"   # alias de MODELOS en herramientas_indexacion.py
-TOP_K_CHAT = 5                    # fragmentos que se pasan al LLM
+EMBEDDING_CHAT = "embeddinggemma"  # alias de MODELOS en herramientas_indexacion.py
+TOP_K_CHAT = 5                     # fragmentos que se pasan al LLM
 
 ABSTENCION = "No aparece en la documentación."
 
