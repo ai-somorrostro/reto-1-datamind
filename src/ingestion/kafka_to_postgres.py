@@ -4,7 +4,7 @@
 # Descripción: Lee mensajes de los topics de Kafka en micro-lotes (cada 50 msgs
 #              o 5 segundos), normaliza tipos con Polars, garantiza integridad
 #              referencial (upserts en maquinas y pedidos) e inserta en lote
-#              en PostgreSQL 16.
+#              en PostgreSQL 16 con commit manual de offsets (at-least-once).
 # ==============================================================================
 
 import os
@@ -26,7 +26,7 @@ def get_db_conn():
     """Abre y devuelve una nueva conexión contra la base de datos PostgreSQL."""
     return psycopg2.connect(
         host=os.getenv("POSTGRES_HOST", "localhost"),
-        port=int(os.getenv("POSTGRES_PORT", "5432")),
+        port=int(os.getenv("POSTGRES_PORT", "5433")),
         dbname=os.getenv("POSTGRES_DB", "smartek"),
         user=os.getenv("POSTGRES_USER", "USUARIO_POSTGRES"),
         password=os.getenv("POSTGRES_PASSWORD", "CONTRASENA_POSTGRES")
@@ -35,9 +35,10 @@ def get_db_conn():
 
 # --- CONFIGURACIÓN DEL CONSUMIDOR KAFKA ---
 consumer = Consumer({
-    "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-    "group.id": "smartek-postgres-consumer",  # Grupo de consumo para guardar el offset leído
-    "auto.offset.reset": "latest"             # Si no hay offset previo, empieza desde los mensajes nuevos
+    "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "192.168.136.211:9092"),
+    "group.id": "smartek-test-consumer",
+    "auto.offset.reset": "latest",
+    "enable.auto.commit": False  # Commit manual: solo confirmamos tras guardar en PostgreSQL
 })
 
 # Suscripción a los tres canales principales de datos en Kafka
@@ -78,16 +79,20 @@ def asegurar_pedido(cur, process_id, modelo=None, cantidad=None, estado="EN_CURS
 def procesar_lote(mensajes):
     """
     Procesa un micro-lote de mensajes de Kafka dentro de una única transacción SQL.
-    Si ocurre cualquier fallo, hace rollback completo para no dejar datos a medias.
+    Devuelve True si se guardó correctamente en PostgreSQL, o False si falló
+    (para evitar vaciar el lote y evitar confirmar los offsets en Kafka).
     """
     if not mensajes:
-        return
+        return True
 
     filas_telemetria = []
-    conn = get_db_conn()
-    cur = conn.cursor()
+    conn = None
+    cur = None
 
     try:
+        conn = get_db_conn()
+        cur = conn.cursor()
+
         for topic_kafka, env in mensajes:
             mqtt_topic = env.get("mqtt_topic", "")
             data = env.get("data", {})
@@ -229,8 +234,10 @@ def procesar_lote(mensajes):
         # ======================================================================
         # 4. LIMPIEZA CON POLARS E INSERCIÓN MASIVA EN TELEMETRIA_CRUDA
         # ======================================================================
+        descartados = 0
         if filas_telemetria:
             df = pl.DataFrame(filas_telemetria)
+            total_antes = df.height
 
             # Casteo seguro de tipos (strict=False convierte valores corruptos en null sin romper)
             # y normalización de estado_maquina a mayúsculas
@@ -242,6 +249,8 @@ def procesar_lote(mensajes):
                 pl.col("consumo_watts").cast(pl.Float64, strict=False),
                 pl.col("velocidad_porcentaje").cast(pl.Int32, strict=False)
             ]).filter(pl.col("maquina_id").is_not_null())
+
+            descartados = total_antes - df.height
 
             registros = [
                 (
@@ -257,28 +266,39 @@ def procesar_lote(mensajes):
             ]
 
             # execute_values realiza un único INSERT multi-fila de alto rendimiento
-            execute_values(cur, """
-                INSERT INTO telemetria_cruda
-                (maquina_id, timestamp, estado_maquina, temperatura_extrusor, temperatura_cama, consumo_watts, velocidad_porcentaje)
-                VALUES %s;
-            """, registros)
+            if registros:
+                execute_values(cur, """
+                    INSERT INTO telemetria_cruda
+                    (maquina_id, timestamp, estado_maquina, temperatura_extrusor, temperatura_cama, consumo_watts, velocidad_porcentaje)
+                    VALUES %s;
+                """, registros)
 
         # Confirmamos toda la transacción en base de datos
         conn.commit()
-        print(f"[OK] Lote guardado en PostgreSQL ({len(mensajes)} msgs | {len(filas_telemetria)} telemetría)")
+        print(
+            f"[OK] Lote guardado en PostgreSQL "
+            f"({len(mensajes)} msgs | {len(filas_telemetria)} telemetría | {descartados} descartados)"
+        )
+        return True
 
     except Exception as e:
-        conn.rollback()
-        print(f"[ERROR DB] {e}")
+        if conn:
+            conn.rollback()
+        print(f"[ERROR DB] Fallo al guardar lote en PostgreSQL: {e}. Se mantiene el lote para reintento.")
+        return False
+
     finally:
-        cur.close()
-        conn.close()
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
 
 
 # --- BUCLE PRINCIPAL DE CONSUMO POR MICRO-LOTES ---
-print("Iniciando consumidor Kafka -> Polars -> PostgreSQL...")
+print("Iniciando consumidor Kafka -> Polars -> PostgreSQL (commit manual activado)...")
 lote = []
 ultimo_envio = time.time()
+REINTENTO_SEG = 5
 
 try:
     while True:
@@ -288,18 +308,30 @@ try:
             try:
                 env = json.loads(msg.value().decode("utf-8"))
                 lote.append((msg.topic(), env))
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[WARN JSON] Mensaje malformado descartado en {msg.topic()}: {e}")
 
         # Volcamos a PostgreSQL al acumular 50 mensajes o tras pasar 5 segundos (flush por tiempo)
         if len(lote) >= 50 or (lote and time.time() - ultimo_envio >= 5):
-            procesar_lote(lote)
-            lote = []
-            ultimo_envio = time.time()
+            exito = procesar_lote(lote)
+
+            if exito:
+                # Confirmamos offsets en Kafka SOLO después de que PostgreSQL confirmó el commit
+                consumer.commit(asynchronous=False)
+                lote = []
+                ultimo_envio = time.time()
+            else:
+                # No vaciamos 'lote' ni hacemos commit en Kafka; esperamos antes de reintentar
+                print(f"[RETRY] Reintentando envío del lote ({len(lote)} msgs) en {REINTENTO_SEG}s...")
+                time.sleep(REINTENTO_SEG)
 
 except KeyboardInterrupt:
     print("\nDeteniendo consumidor...")
 finally:
-    # Vacía los mensajes pendientes en memoria y cierra el consumidor limpiamente
-    procesar_lote(lote)
+    # Vacía los mensajes pendientes en memoria solo si se guardan correctamente
+    if lote:
+        if procesar_lote(lote):
+            consumer.commit(asynchronous=False)
+        else:
+            print("[WARN] Lote pendiente NO confirmado en Kafka; se recuperará en el próximo arranque.")
     consumer.close()

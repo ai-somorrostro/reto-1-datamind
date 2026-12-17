@@ -3,7 +3,8 @@
 # Proyecto: Reto 1 - DataMind (Smartek / NeuroFactory 4.0)
 # Descripción: Flujo programado cada hora en punto (cron "0 * * * *") que:
 #              1. Extrae lecturas crudas pendientes de horas ya cerradas.
-#              2. Limpia, agrega métricas y cruza piezas OK/KO usando Polars.
+#              2. Limpia, agrega métricas usando deltas reales de tiempo y cruza
+#                 piezas OK/KO usando Polars.
 #              3. Guarda los resúmenes horarios en 'indicadores_resumen' (UPSERT),
 #                 marca las lecturas como procesadas y purga datos > 48 horas.
 # ==============================================================================
@@ -85,18 +86,48 @@ def extraer_datos() -> tuple[pl.DataFrame, pl.DataFrame]:
 @task(name="2-Transformar-Con-Polars")
 def transformar_con_polars(df_tel: pl.DataFrame, df_piezas: pl.DataFrame) -> pl.DataFrame:
     """
-    Transforma los registros segundo a segundo en bloques horarios consolidados por máquina:
+    Transforma los registros en bloques horarios consolidados por máquina:
+    - Calcula el delta real en segundos (dt_seg) entre muestras consecutivas.
     - Trunca los timestamps a la hora exacta (ventana_inicio).
-    - Calcula medias, máximos, energía en kWh y segundos activos/en error.
+    - Calcula medias, máximos, energía en kWh (W * dt_seg / 3.6e6) y segundos activos/en error.
     - Cruza (LEFT JOIN) el conteo de piezas OK y KO producidas en esa misma ventana.
     """
     logger = get_run_logger()
 
-    # 1. Normalización temporal y limpieza de valores nulos en el estado de máquina
-    df_tel_limpio = df_tel.with_columns([
-        pl.col("timestamp").dt.truncate("1h").alias("ventana_inicio"),
-        pl.col("estado_maquina").fill_null("UNKNOWN").str.to_uppercase(),
-    ])
+    # Log de calidad de datos antes de transformar
+    total_inicial = df_tel.height
+    nulos_maquina = df_tel.filter(pl.col("maquina_id").is_null()).height
+    nulos_consumo = df_tel.filter(pl.col("consumo_watts").is_null()).height
+    logger.info(
+        f"Calidad telemetría entrada -> Total: {total_inicial} | "
+        f"maquina_id nulos: {nulos_maquina} | consumo_watts nulos: {nulos_consumo}"
+    )
+
+    # 1. Normalización temporal, limpieza de nulos y cálculo del delta real en segundos
+    df_tel_limpio = (
+        df_tel
+        .filter(pl.col("maquina_id").is_not_null())
+        .sort(["maquina_id", "timestamp"])
+        .with_columns([
+            pl.col("timestamp").dt.truncate("1h").alias("ventana_inicio"),
+            pl.col("estado_maquina").fill_null("UNKNOWN").str.to_uppercase(),
+            # Diferencia real en segundos respecto a la muestra anterior de la misma máquina.
+            # Rellenamos la primera muestra con 1.0s y acotamos saltos > 60s (cortes de red/apagados).
+            (
+                pl.col("timestamp")
+                .diff()
+                .over("maquina_id")
+                .dt.total_seconds()
+                .fill_null(1.0)
+                .clip(0.0, 60.0)
+            ).alias("dt_seg"),
+        ])
+    )
+
+    logger.info(
+        f"Telemetría tras limpieza -> Válidas: {df_tel_limpio.height} | "
+        f"Descartadas: {total_inicial - df_tel_limpio.height}"
+    )
 
     # 2. Agregación vectorizada por máquina y ventana horaria
     df_resumen = (
@@ -105,10 +136,23 @@ def transformar_con_polars(df_tel: pl.DataFrame, df_piezas: pl.DataFrame) -> pl.
             pl.len().alias("muestras_count"),
             pl.col("temperatura_extrusor").mean().round(2).alias("temp_extrusor_media"),
             pl.col("temperatura_extrusor").max().round(2).alias("temp_extrusor_max"),
-            # Conversión energética: 1 muestra/seg en Watts -> 1 kWh = 3.600.000 Watts-segundo
-            (pl.col("consumo_watts").sum() / 3_600_000.0).round(4).alias("consumo_kwh_total"),
-            pl.col("estado_maquina").filter(pl.col("estado_maquina").is_in(["PRINTING", "RUNNING", "ACTIVE"])).len().alias("tiempo_activa_seg"),
-            pl.col("estado_maquina").filter(pl.col("estado_maquina") == "ERROR").len().alias("tiempo_error_seg"),
+            # Conversión energética real: sum(Watts * dt_seg) / 3.600.000
+            (
+                (pl.col("consumo_watts").fill_null(0.0) * pl.col("dt_seg")).sum() / 3_600_000.0
+            ).round(4).alias("consumo_kwh_total"),
+            # Tiempo real activo y en error sumando dt_seg en lugar de contar filas
+            pl.col("dt_seg")
+                .filter(pl.col("estado_maquina").is_in(["PRINTING", "RUNNING", "ACTIVE"]))
+                .sum()
+                .round(0)
+                .cast(pl.Int64)
+                .alias("tiempo_activa_seg"),
+            pl.col("dt_seg")
+                .filter(pl.col("estado_maquina") == "ERROR")
+                .sum()
+                .round(0)
+                .cast(pl.Int64)
+                .alias("tiempo_error_seg"),
         ])
     )
 
