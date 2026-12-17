@@ -1,0 +1,7 @@
+- pipeline.id: scrapper-datos
+  path.config: "/home/g5/logstash-9.5.5/config/pipeline/scrapper_datos.conf"
+  pipeline.workers: 1
+
+- pipeline.id: scrapper-logs
+  path.config: "/home/g5/logstash-9.5.5/config/pipeline/scrapper_logs.conf"
+  pipeline.workers: 1
