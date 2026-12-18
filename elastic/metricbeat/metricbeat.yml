@@ -1,0 +1,8 @@
+metricbeat.config.modules:
+  path: ${path.config}/modules.d/*.yml
+output.elasticsearch:
+  hosts: ["https://192.168.136.166:9200","https://192.168.136.244:9200","https://192.168.136.152:9200"]
+  api_key: "<REDACTADO>"
+  ssl.verification_mode: none
+  ssl.verification_mode: none
+  ssl.verification_mode: none
