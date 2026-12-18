@@ -6,5 +6,6 @@ vigilancia/
 __pycache__/
 
 # Datos
-datos/
+datos/*
+!datos/benchmark/
 contexto_repo.md

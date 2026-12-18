@@ -1,0 +1,113 @@
+id,modelo,pregunta,esperada,respuesta,juez_correccion,juez_fiel,humano_correccion,humano_fiel
+wiki-0235,Nemotron-3.5-4B-W4A16,¿Qué hacer si aparece el error HMS_0300-2700-0001-0008?,***Los usuarios pueden ajustar el orden de los siguientes pasos según su situación.***,"Puede ser que la boquilla esté pegajosa o que no se mueva por encima del sensor durante la calibración, lo que provoca una distancia excesiva entre la boquilla y el sensor [1].
+
+Los pasos para la solución de problemas y resolución son:
+1. Comprobar la orientación y el montaje del sensor, asegurándose de que no esté invertido de izquierda a derecha [3].
+2. Comprobar si los tornillos de fijación están sueltos y apretarlos con una llave hexagonal H1.5 si es necesario [3].
+3. Revisar herramientas y materiales, incluyendo la llave hexagonal H1.5 [4].
+4. Si el problema persiste, reemplazar el sensor de calibración de compensación de la boquilla [2].
+
+Los usuarios pueden ajustar el orden de estos pasos según su situación [5].",2,true,,
+partes-0053,Nemotron-3.5-4B-W4A16,¿Qué tarea se hizo en la Impresora 2 (`bambu-02`) con la orden OM-01023?,"**Hora de fin:** 08:58:55 · **Orden de mantenimiento:** `OM-01023` · **Máquina:** Impresora 2 (`bambu-02`) · **Tarea:** Retirar una pieza estropeada (`retirar_pieza`) · **Clase:** correctivo · **Duración (min):** 3
+
+Parte OM-01023 · bambu-02 · Retirada de pieza estropeada (código 0C00-0300-0003-0008) · Ane Etxeberria, turno de día. **Aviso recibido** a las 08:49 por posible fallo de espagueti: la pieza se había despegado o deformado. Llego a la máquina a las 08:55. **Estado al llegar**:
+- Pieza en la cama: Soporte de móvil.
+- Bobina en uso: PLA gris, lote PLA-GRI-002-01, con 162 g según el AMS.
+- Humedad relativa en la nave: 53 %. **Diagnóstico**: la pieza se ha soltado de la cama y encima ha quedado un nido de hilos. En las paredes que se conservan se ven poros y pequeños huecos, como si el material hubiera hervido al salir de la boquilla.
+Lo que hago, siguiendo el [PM-IMP-05](/documentos/pm-imp-05) (Retirada de pieza fallida y limpieza de la cama):
+1. Abro la puerta y dejo que la cama se enfríe lo justo para poder despegar la pieza.
+2. Quito la pieza estropeada junto con los hilos sueltos y todo al contenedor de desecho.
+3. Paso alcohol isopropílico por la cama para eliminar grasa y restos.
+4. Compruebo que no queda nada dentro de la cámara ni en la polea del eje Z.","La tarea fue Retirar una pieza estropeada (`retirar_pieza`) [1, 2, 5]. La clase fue correctivo [1, 2, 5]. La duración fue de 3 minutos [1, 2, 5]. La hora de fin fue 08:58:55 [1, 5]. La persona que la realizó fue Ane Etxeberria [1, 5]. La pieza estropeada fue Soporte de móvil [1, 2, 5].",2,true,,
+documentos-0224,Ornith-1.5-9B,¿Qué hago con el bidón de residuos de la Cuba de disolución?,"- Cambio de líquido: [PM-CUB-01](/documentos/pm-cub-01). Relleno: [PM-CUB-02](/documentos/pm-cub-02). Alarmas: [GA-03](/documentos/ga-linea-final).
+- El bidón de residuos se vacía cuando llega a la mitad.",El bidón de residuos se vacía cuando llega a la mitad [1].,2,true,,
+documentos-0156,Ornith-1.5-9B,¿Qué hay que hacer a las impresoras cada 200 horas de extrusión?,"Plan de mantenimiento preventivo de la planta
+
+| Equipo | Qué se hace | Cuándo | Procedimiento |
+|---|---|---|---|
+| Impresoras | Cambio de boquilla (cada boquilla por separado) | Cada 200 horas de extrusión, con la impresora libre | [PM-IMP-02](/documentos/pm-imp-02) |
+| Impresoras | Lubricación de husillos y guías del eje Z | Cuando la impresora lo pide | [PM-IMP-03](/documentos/pm-imp-03) |
+| Cubas | Cambio de líquido | Cuando avisa de líquido saturado | [PM-CUB-01](/documentos/pm-cub-01) |
+| Cubas | Relleno | Cuando avisa de nivel bajo | [PM-CUB-02](/documentos/pm-cub-02) |
+| Brazos | Revisión de holgura en las articulaciones | Al rearmar tras una sobrecarga | [PM-DOB-01](/documentos/pm-dob-01) |
+| Cinta | Revisión del motorreductor | En cada desatasco sin pieza cruzada | [PM-CIN-01](/documentos/pm-cin-01) |
+| Almacén | Revisión de guías y correas del carro | En cada cubeta mal colocada | [PM-ALM-02](/documentos/pm-alm-02) |","Cada 200 horas de extrusión hay que **cambiar la boquilla** de la impresora, con la impresora libre y vacía. [1][3][5]",2,true,,
+manual-0104,Ornith-1.5-9B,¿Qué información lleva el payload en el aviso `start-printing`?,"Lo que lleva el `payload` de los avisos, además del `processId`:
+
+Campos del payload de los avisos
+
+| Campo | Unidad | Qué es | En qué avisos |
+|---|---|---|---|
+| `processId` | - | La pieza. | Casi todos |
+| `robot` | - | El robot móvil que lo ha hecho. | `door-opened`, `door-closed`, `object-picked`, `object-delivered` |
+| `receta` | - | La receta de la pieza (ver [Catálogo](/manual/catalogo#receta)). | `start-printing` |
+| `lots` | - | Lotes de las bobinas. | `start-printing`, `material-changed`, `goods-received` |
+| `progress`, `layer_num` | % y capa | Por dónde iba la impresión. | `print-paused`, `print-resumed` |
+| `bed_temp` | °C | Temperatura de la cama. | `bed-cooled` |
+| `script` | - | Programa del brazo. | `start-mission`, `finish-mission` |
+| `sensor` | - | Fotocélula de la cinta: `entrada`, `montaje` o `salida`. | `photocell` |
+| `measurements`, `nominal`, `tolerance_mm`, `limits`, `result`, `pieceId`, `confidence` | mm, % y de 0 a 1 | Medidas de la cámara (ver [Máquinas](/manual/maquinas#camara)). | `quality-checked` |
+| `conjunto`, `componentes` | - | Código del conjunto y lista de las piezas (`processId`) que lo forman. | `assembly-finished` |
+| `pedido` | - | Pedido y número de unidad, como `M-261116-113443-361/1`. | `object-stored`, `component-stored`, `assembly-finished` |
+| `order` | - | Pedido. | `order-shipped`, `kit-supplied` |","El payload del aviso `start-printing` lleva, además del `processId`:
+
+- `receta`: la receta de la pieza [2]
+- `pedido`: el pedido [2]
+- `material`: el material [2]
+- `color`: el color [2]
+- `lots`: los lotes de las bobinas [2]
+
+Además, según la tabla general, el `start-printing` lleva el campo `receta` [1].",2,true,,
+wiki-0293,Nemotron-3.5-4B-W4A16,¿Qué códigos indican problemas con los cables del codificador del motor de asistencia en Bambu Lab H2D?,"- `1804-0100-0002-0007`: AMS-HT E Los cables del codificador del motor auxiliar no están conectados. El conector del motor auxiliar puede tener un mal contacto.
+- `1805-0100-0002-0007`: AMS-HT F Los cables del codificador del motor de asistencia no están conectados. Es posible que el conector del motor de asistencia tenga un contacto deficiente.
+- `1806-0100-0002-0007`: AMS-HT G Los cables del codificador del motor de asistencia no están conectados. Es posible que el conector del motor de asistencia tenga un contacto deficiente.
+- `1807-0100-0002-0007`: AMS-HT H Los cables del codificador del motor auxiliar no están conectados. El conector del motor auxiliar puede tener un mal contacto.","`0703-0100-0002-0007` [1]
+`0701-0100-0002-0007` [2]
+`1803-0100-0002-0007` [3]
+`0700-0100-0002-0007` [4]
+`1806-0100-0002-0007` [5]",1,true,,
+documentos-0216,Nemotron-3.5-4B-W4A16,¿Qué hace el programa `sumergir`?,"Programas de los brazos de las cubas
+
+| Programa | Qué hace | Duración aproximada (s) |
+|---|---|---|
+| `sumergir` | Coge la pieza de la mesa y la deja en un hueco libre de la cuba | 40 |
+| `sacar` | Saca la pieza del baño, la escurre y la deja en la mesa | 50 |
+
+Cada cuba tiene 3 huecos y cada mesa, 2.",Coge la pieza de la mesa y la deja en un hueco libre de la cuba [1].,2,true,,
+documentos-0183,Nemotron-3.5-4B-W4A16,¿Qué protección necesito para cada mantenimiento?,Qué protección individual lleva cada tarea de mantenimiento. El calzado de seguridad es obligatorio siempre dentro de la nave.,"*   Desatasco del extrusor: Guantes térmicos, gafas [2]
+*   Cambio de boquilla: Guantes térmicos, gafas [2]
+*   Lubricación de husillos: Guantes de nitrilo [2]
+*   Reposición de bobina: Ninguna especial [2]
+*   Retirada de pieza fallida: Guantes térmicos si la cama está caliente; guantes de nitrilo para el alcohol [2]
+*   Cambio de material: Guantes térmicos para la purga [2]
+*   Rearme de brazo: Ninguna especial; respetar el alcance [2]
+*   Desatasco de la cinta: Guantes de protección mecánica [2]
+*   Cambio de líquido de la cuba: Gafas, guantes de nitrilo, delantal [2]
+*   Relleno de la cuba: Gafas, guantes de nitrilo [2]
+*   Rearme y entrada en el almacén: Casco si se entra en la estantería [2]
+
+El calzado de seguridad es obligatorio siempre dentro de la nave [1].",2,true,,
+documentos-0183,Ornith-1.5-35B-A3B-AWQ,¿Qué protección necesito para cada mantenimiento?,Qué protección individual lleva cada tarea de mantenimiento. El calzado de seguridad es obligatorio siempre dentro de la nave.,"La protección depende de la tarea de mantenimiento. Según [2], la protección por tarea es:
+
+- **Desatasco del extrusor** [PM-IMP-01]: Guantes térmicos, gafas.
+- **Cambio de boquilla** [PM-IMP-02]: Guantes térmicos, gafas.
+- **Lubricación de husillos** [PM-IMP-03]: Guantes de nitrilo.
+- **Reposición de bobina** [PM-IMP-04]: Ninguna especial.
+- **Retirada de pieza fallida** [PM-IMP-05]: Guantes térmicos si la cama está caliente; guantes de nitrilo para el alcohol.
+- **Cambio de material** [PM-IMP-06]: Guantes térmicos para la purga.
+- **Rearme de brazo** [PM-DOB-01]: Ninguna especial; respetar el alcance.
+- **Desatasco de la cinta** [PM-CIN-01]: Guantes de protección mecánica.
+- **Cambio de líquido de la cuba** [PM-CUB-01]: Gafas, guantes de nitrilo, delantal.
+- **Relleno de la cuba** [PM-CUB-02]: Gafas, guantes de nitrilo.
+- **Rearme y entrada en el almacén** [PM-ALM-01], [PM-ALM-02]: Casco si se entra en la estantería.
+
+Además, el calzado de seguridad es obligatorio siempre dentro de la nave [1].",2,true,,
+partes-0067,Nemotron-3.5-4B-W4A16,¿Quién hizo la orden OM-00982 en Cuba 1?,"**Hora de fin:** 23:00:19 · **Orden de mantenimiento:** `OM-00982` · **Máquina:** Cuba 1 (`tank-01`) · **Tarea:** Rellenar una cuba (`rellenar_cuba`) · **Clase:** correctivo · **Duración (min):** 10
+
+Parte OM-00982 · tank-01 · Relleno de la cuba (código CUBA-W02) · Marta Ruiz, turno de fin de semana. **Aviso y llegada**: **Aviso recibido** a las 22:33 por nivel bajo en la cuba. La llegada a la cuba se produce a las 22:50, es decir, 16 min después, por haber otras órdenes por delante en la cola. **Estado encontrado**:
+La turbidez marca 64,3 NTU y el nivel está en el 71 %. Hay 1 pieza dentro del baño. Se observan gotas en la mesa del brazo, ya que las piezas salen chorreando. El diagnóstico es que el nivel ha bajado. **Actuación**:
+Se comprueba que no hay fugas en la válvula ni en las juntas. A continuación se rellena con líquido del bidón hasta la marca de nivel y se limpian las gotas de la mesa del brazo. Se sigue el procedimiento [PM-CUB-02](/documentos/pm-cub-02) (Relleno de la cuba). **Resultado**: relleno de la cuba hasta su nivel. La cuba queda en servicio. El nivel queda en su marca.
+Antecedentes en tank-01 (últimos 7 días):
+OM-00945 el 29/11 a las 14:22 (relleno de la cuba, Marta Ruiz).
+OM-00889 el 29/11 a las 04:16 (relleno de la cuba, Marta Ruiz).
+OM-00847 el 28/11 a las 19:59 (cambio de líquido de la cuba, Marta Ruiz). **Observaciones**: sin novedad que añadir. **Fin de la intervención** a las 23:00 (10 min).",Marta Ruiz [1],2,true,,
