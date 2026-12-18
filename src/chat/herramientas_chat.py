@@ -64,12 +64,17 @@ def chunks_por_id() -> dict:
     return _CHUNKS
 
 
-def recuperar(es, modelo, preguntas: list, k: int = TOP_K_CHAT) -> list:
-    """Para cada pregunta, la lista de chunk_id recuperados (hibrido_codigos)."""
+def recuperar(es, modelo, preguntas: list, k: int = TOP_K_CHAT, detalle: bool = False) -> list:
+    """
+    Para cada pregunta, la lista de chunk_id recuperados (hibrido_codigos). Con
+    detalle=True, cada elemento es un dict con el id, la puntuación RRF y las posiciones
+    en cada búsqueda (ver buscar_hibrido_codigos).
+    """
     indice = nombre_indice(EMBEDDING_CHAT)
     vectores = modelo.encode([texto_consulta(EMBEDDING_CHAT, p) for p in preguntas],
                              normalize_embeddings=True, convert_to_numpy=True).tolist()
-    return [buscar_hibrido_codigos(es, indice, v, p, k) for p, v in zip(preguntas, vectores)]
+    return [buscar_hibrido_codigos(es, indice, v, p, k, detalle=detalle)
+            for p, v in zip(preguntas, vectores)]
 
 
 def fuente_chunk(c: dict) -> str:

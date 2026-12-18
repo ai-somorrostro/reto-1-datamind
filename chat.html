@@ -126,7 +126,41 @@
   .fuentes { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--borde); font-size: 13px; }
   .fuentes summary { cursor: pointer; color: var(--suave); }
   .fuentes ol { margin: 6px 0 0; padding-left: 22px; color: var(--suave); }
-  .fuentes li.resaltada { color: var(--texto); font-weight: 600; }
+  .fuentes li { margin: 6px 0; }
+  .fuentes li.resaltada > .fuente-cab { color: var(--texto); font-weight: 600; }
+  .fuentes li.no-citada { opacity: .65; }
+  .fuente-cab { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .etiqueta {
+    font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--borde);
+    white-space: nowrap; font-weight: 500;
+  }
+  .etiqueta.citada { background: var(--acento-suave); color: var(--acento); border-color: transparent; }
+  .relevancia { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; white-space: nowrap; }
+  .relevancia .barra { width: 44px; height: 5px; border-radius: 3px; background: var(--borde); overflow: hidden; }
+  .relevancia .barra i { display: block; height: 100%; background: var(--acento); }
+  .relevancia.media .barra i { opacity: .7; }
+  .relevancia.baja .barra i { opacity: .4; }
+  .motivo { font-size: 12px; margin-top: 2px; }
+  .ver-fragmento {
+    font: inherit; font-size: 12px; color: var(--acento); background: none; border: 0;
+    padding: 0; cursor: pointer;
+  }
+  .extracto {
+    margin: 6px 0 2px; padding: 8px 10px; border-left: 3px solid var(--acento);
+    background: color-mix(in srgb, var(--fondo) 70%, transparent); border-radius: 0 6px 6px 0;
+    color: var(--texto); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; font-weight: 400;
+  }
+  .extracto mark { background: color-mix(in srgb, var(--acento) 28%, transparent); color: inherit; border-radius: 2px; }
+  .nota-relevancia { margin: 8px 0 0; font-size: 11.5px; color: var(--suave); }
+  .burbuja .cita.activa { background: var(--acento); color: #fff; }
+  .popover {
+    position: fixed; z-index: 50; max-width: 360px; padding: 10px 12px; border-radius: 8px;
+    background: var(--panel); color: var(--texto); border: 1px solid var(--borde);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 12.5px; line-height: 1.45;
+    pointer-events: none;
+  }
+  .popover strong { display: block; margin-bottom: 4px; font-size: 12px; }
+  .popover .motivo { color: var(--suave); margin: 0 0 6px; }
   .meta { color: var(--suave); font-size: 12px; margin-top: 6px; }
   .error { color: var(--error); }
   .escribiendo span {
@@ -253,7 +287,7 @@ function enLinea(t) {
   t = t.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
   // Citas [1], [2][3], [1, 2]
   t = t.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_, ns) =>
-    ns.split(/\s*,\s*/).map(n => `<a class="cita" data-n="${n}" title="Ver fuente ${n}">${n}</a>`).join(""));
+    ns.split(/\s*,\s*/).map(n => `<a class="cita" data-n="${n}">${n}</a>`).join(""));
 
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => guardados[+i]);
 }
@@ -371,15 +405,113 @@ function añadir(rol, html) {
   return msg.firstElementChild;
 }
 
+// Por qué se recuperó un fragmento: su posición en cada búsqueda que se fusiona (RRF)
+function motivoFuente(f) {
+  if (f.origen === "consulta_directa") return "Consulta directa a los partes (no viene de la búsqueda)";
+  if (!f.origen) return "";
+  const partes = [];
+  if (f.rank_vector) partes.push(`semántica #${f.rank_vector}`);
+  if (f.rank_bm25) partes.push(`palabras clave #${f.rank_bm25}`);
+  if (f.por_codigo) partes.push("código exacto");
+  return partes.length ? `Encontrado por: ${partes.join(" · ")}` : "";
+}
+
+function htmlRelevancia(f) {
+  if (typeof f.relevancia !== "number") return "";
+  const pct = Math.round(f.relevancia * 100);
+  const nivel = f.nivel || "baja";
+  return `<span class="relevancia ${nivel}" title="Puntuación RRF ${f.rrf} (${pct} % de la mejor de esta pregunta)">` +
+    `<span class="barra"><i style="width:${pct}%"></i></span>Relevancia ${nivel}</span>`;
+}
+
 function htmlFuentes(fuentes) {
   if (!fuentes?.length) return "";
-  const items = fuentes.map(f => {
+  const conInfo = fuentes.some(f => "citado" in f);   // las conversaciones antiguas no la traen
+  // Primero las que respaldan la respuesta; el número [n] se conserva (value)
+  const orden = conInfo ? [...fuentes].sort((a, b) => (b.citado - a.citado) || (a.n - b.n)) : fuentes;
+  const items = orden.map(f => {
     const nombre = escapar(f.fuente || "Fragmento");
     const url = /^https?:\/\//.test(f.url || "") ? escapar(f.url) : "";
     const fotos = f.imagenes?.length ? ` · ${f.imagenes.length} imagen${f.imagenes.length > 1 ? "es" : ""}` : "";
-    return `<li data-n="${f.n}">${url ? enlace(url, nombre) : nombre}${fotos}</li>`;
+    const estado = !conInfo ? "" : f.citado
+      ? `<span class="etiqueta citada">Citada</span>`
+      : `<span class="etiqueta" title="Se le pasó al modelo, pero la respuesta no la cita">No usada</span>`;
+    const motivo = motivoFuente(f);
+    const extracto = f.texto
+      ? `<button type="button" class="ver-fragmento">Ver fragmento</button>` +
+        `<div class="extracto" hidden>${escapar(f.texto)}</div>`
+      : "";
+    return `<li value="${f.n}" data-n="${f.n}" class="${conInfo ? (f.citado ? "citada" : "no-citada") : ""}">` +
+      `<div class="fuente-cab"><span>${url ? enlace(url, nombre) : nombre}${fotos}</span>${estado}${htmlRelevancia(f)}</div>` +
+      (motivo ? `<div class="motivo">${escapar(motivo)}</div>` : "") + extracto + `</li>`;
   }).join("");
-  return `<details class="fuentes"><summary>Fuentes (${fuentes.length})</summary><ol>${items}</ol></details>`;
+  const nCitadas = fuentes.filter(f => f.citado).length;
+  const resumen = conInfo ? ` · ${nCitadas} citada${nCitadas === 1 ? "" : "s"}` : "";
+  const nota = fuentes.some(f => typeof f.relevancia === "number")
+    ? `<p class="nota-relevancia">La relevancia combina la búsqueda semántica y la de palabras clave (RRF) ` +
+      `y es relativa al mejor fragmento de esta pregunta: ordena los resultados, no es una probabilidad de acierto.</p>`
+    : "";
+  return `<details class="fuentes"><summary>Fuentes (${fuentes.length})${resumen}</summary><ol>${items}</ol>${nota}</details>`;
+}
+
+// ---- Relación cita -> fragmento -------------------------------------------------
+// Al abrir una fuente desde una cita se marcan en el fragmento las palabras que
+// comparte con la frase que la cita, para ver de dónde sale cada dato.
+const VACIAS = new Set(("para como pero esta este esto estos estas tiene tienen entre desde hasta sobre " +
+  "cada todo todos todas otra otro otros otras donde cuando debe deben puede pueden hace hacer " +
+  "según sido será están estar también muy más menos solo sólo sino porque cual cuál que con una unos unas").split(" "));
+const normalizar = p => p.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+function palabrasClave(texto) {
+  // Palabras de 4+ letras, cifras y siglas (IPA, HMS, OM-1234); sin las muy comunes
+  return new Set((texto.match(/[\p{L}\p{N}][\p{L}\p{N}\-]*/gu) || [])
+    .filter(p => p.length >= 4 || /\d/.test(p) || (p.length >= 2 && p === p.toUpperCase()))
+    .map(normalizar).filter(p => !VACIAS.has(p)));
+}
+
+function fraseDeLaCita(cita) {
+  const bloque = cita.closest("p, li, td, div") || cita.parentElement;
+  if (!bloque) return "";
+  const copia = bloque.cloneNode(true);
+  copia.querySelectorAll(".cita").forEach(c => c.remove());   // los números [n] no cuentan
+  return copia.textContent;
+}
+
+function marcarFragmento(extracto, frase) {
+  extracto.dataset.original ??= extracto.textContent;
+  const claves = palabrasClave(frase);
+  extracto.innerHTML = extracto.dataset.original.split(/([\p{L}\p{N}][\p{L}\p{N}\-]*)/u)
+    .map((trozo, i) => i % 2 && claves.has(normalizar(trozo)) ? `<mark>${escapar(trozo)}</mark>` : escapar(trozo))
+    .join("");
+}
+
+function liDeLaCita(cita) {
+  return cita.closest(".burbuja")?.querySelector(`.fuentes li[data-n="${cita.dataset.n}"]`);
+}
+
+// Vista previa al pasar el ratón por una cita
+const $popover = document.createElement("div");
+$popover.className = "popover";
+$popover.hidden = true;
+document.body.appendChild($popover);
+
+function mostrarPopover(cita) {
+  const li = liDeLaCita(cita);
+  if (!li) return;
+  const nombre = li.querySelector(".fuente-cab > span")?.textContent || "";
+  const nivel = li.querySelector(".relevancia")?.textContent || "";
+  const motivo = li.querySelector(".motivo")?.textContent || "";
+  const ext = li.querySelector(".extracto");
+  const texto = ext ? (ext.dataset.original ?? ext.textContent) : "";
+  $popover.innerHTML = `<strong>[${escapar(cita.dataset.n)}] ${escapar(nombre)}</strong>` +
+    (nivel || motivo ? `<div class="motivo">${escapar([nivel, motivo].filter(Boolean).join(" · "))}</div>` : "") +
+    (texto ? escapar(texto.length > 320 ? texto.slice(0, 320).replace(/\s\S*$/, "") + "…" : texto)
+           : "Pulsa para ver la fuente");
+  $popover.hidden = false;
+  const r = cita.getBoundingClientRect();
+  const ancho = $popover.offsetWidth, alto = $popover.offsetHeight;
+  $popover.style.left = Math.max(8, Math.min(r.left, innerWidth - ancho - 8)) + "px";
+  $popover.style.top = (r.bottom + alto + 12 < innerHeight ? r.bottom + 6 : Math.max(8, r.top - alto - 6)) + "px";
 }
 
 function htmlGaleria(imagenes) {
@@ -572,16 +704,43 @@ $mensajes.addEventListener("click", e => {
     $visor.querySelector("img").src = e.target.src;
     $visor.classList.add("abierto");
   }
-  // Clic en una cita [n]: abre las fuentes y resalta la n
+  // "Ver fragmento" en una fuente: enseña u oculta su texto
+  const boton = e.target.closest(".ver-fragmento");
+  if (boton) {
+    const ext = boton.nextElementSibling;
+    ext.hidden = !ext.hidden;
+    boton.textContent = ext.hidden ? "Ver fragmento" : "Ocultar fragmento";
+    return;
+  }
+  // Clic en una cita [n]: abre las fuentes, resalta la n, enseña su fragmento y marca
+  // las palabras que comparte con la frase citada
   const cita = e.target.closest(".cita");
   if (cita) {
-    const det = cita.closest(".burbuja").querySelector(".fuentes");
+    $popover.hidden = true;
+    const burbuja = cita.closest(".burbuja");
+    const det = burbuja.querySelector(".fuentes");
     if (!det) return;
     det.open = true;
+    burbuja.querySelectorAll(".cita").forEach(c => c.classList.toggle("activa", c === cita));
     det.querySelectorAll("li").forEach(li => li.classList.toggle("resaltada", li.dataset.n === cita.dataset.n));
-    det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const li = liDeLaCita(cita);
+    const ext = li?.querySelector(".extracto");
+    if (ext) {
+      marcarFragmento(ext, fraseDeLaCita(cita));
+      ext.hidden = false;
+      li.querySelector(".ver-fragmento").textContent = "Ocultar fragmento";
+    }
+    (li || det).scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 });
+$mensajes.addEventListener("mouseover", e => {
+  const cita = e.target.closest(".cita");
+  if (cita) mostrarPopover(cita);
+});
+$mensajes.addEventListener("mouseout", e => {
+  if (e.target.closest(".cita") && !e.relatedTarget?.closest?.(".cita")) $popover.hidden = true;
+});
+$mensajes.addEventListener("scroll", () => { $popover.hidden = true; });
 $visor.addEventListener("click", () => $visor.classList.remove("abierto"));
 document.addEventListener("keydown", e => { if (e.key === "Escape") $visor.classList.remove("abierto"); });
 
