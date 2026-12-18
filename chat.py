@@ -363,8 +363,9 @@ def responder(pregunta: str, historial: list = None) -> dict:
     if busqueda != pregunta:
         log.info("Pregunta reescrita: %s", busqueda)
     with BLOQUEO_EMBEDDING:
-        ids = recuperar(ES, MODELO, [busqueda], TOP_K_CHAT)[0]
-    fragmentos = cargar_fragmentos(ids)
+        recuperados = recuperar(ES, MODELO, [busqueda], TOP_K_CHAT, detalle=True)[0]
+    puntuaciones = {d["id"]: d for d in recuperados}
+    fragmentos = cargar_fragmentos([d["id"] for d in recuperados])
 
     fecha = fecha_de_la_pregunta(busqueda) if RE_PIDE_MANTENIMIENTO.search(busqueda) else None
     if fecha and (lista := mantenimiento_del_dia(fecha)):
@@ -399,12 +400,7 @@ def responder(pregunta: str, historial: list = None) -> dict:
     max_tokens = max(MAX_TOKENS_CHAT, 200 + 60 * n_ordenes)
     r = preguntar_llm(LLM_CHAT, mensajes_chat, max_tokens=max_tokens)
     respuesta = quitar_urls(r["respuesta"] or "") or ABSTENCION
-    fuentes = [{
-        "n": n,
-        "fuente": fuente_chunk(c),
-        "url": c.get("url_seccion") or c.get("url") or "",
-        "imagenes": c.get("imagenes_chunk") or [],
-    } for n, c in enumerate(fragmentos, start=1)]
+    fuentes = fuentes_de_la_respuesta(respuesta, fragmentos, puntuaciones)
     return {"respuesta": respuesta, "fuentes": fuentes,
             "imagenes": imagenes_de_la_respuesta(respuesta, fragmentos),
             "segundos": round(r["segundos"] + segundos_reescritura, 3), "modelo": LLM_CHAT,
@@ -440,6 +436,62 @@ def imagenes_de_pagina(c: dict) -> list:
     return [url for p in por_doc.get(doc_id, []) for url in p.get("imagenes_chunk") or []]
 
 
+# ---------------------------------------------------------------------------
+# Explicabilidad: qué fragmento respalda cada cita y por qué se recuperó
+#
+# Cada fuente lleva a la interfaz un extracto del fragmento (para comprobar la cita sin
+# salir del chat), si la respuesta lo cita, y su relevancia: la puntuación RRF relativa
+# al mejor fragmento de la pregunta (la RRF en bruto, ~0,03, no le dice nada al
+# operario) y la posición que tuvo en la búsqueda semántica, en la de palabras clave
+# (BM25) y si entró por un código de alarma exacto. Los fragmentos que monta el propio
+# servidor (lista de mantenimiento del día, suma de los partes) no vienen de la
+# búsqueda: van como "consulta directa", sin puntuación.
+# ---------------------------------------------------------------------------
+
+MAX_EXTRACTO = 700   # caracteres del fragmento que se enseñan en la interfaz
+
+
+def numeros_citados(respuesta: str) -> set:
+    """Los n de las citas [n], [n][m] o [n, m] de la respuesta."""
+    return {int(n) for grupo in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", respuesta or "")
+            for n in re.split(r"\s*,\s*", grupo)}
+
+
+def nivel_relevancia(relativa: float) -> str:
+    return "alta" if relativa >= 0.75 else "media" if relativa >= 0.5 else "baja"
+
+
+def extracto(c: dict) -> str:
+    texto = quitar_urls(c.get("texto") or c.get("texto_completo") or "")
+    return texto if len(texto) <= MAX_EXTRACTO else texto[:MAX_EXTRACTO].rsplit(" ", 1)[0] + "…"
+
+
+def fuentes_de_la_respuesta(respuesta: str, fragmentos: list, puntuaciones: dict) -> list:
+    """Las fuentes [1]..[k] con su extracto, si se citan y por qué se recuperaron."""
+    citados = set() if es_abstencion(respuesta) else numeros_citados(respuesta)
+    mejor = max((d["rrf"] for d in puntuaciones.values()), default=0) or 1
+    fuentes = []
+    for n, c in enumerate(fragmentos, start=1):
+        f = {
+            "n": n,
+            "fuente": fuente_chunk(c),
+            "url": c.get("url_seccion") or c.get("url") or "",
+            "imagenes": c.get("imagenes_chunk") or [],
+            "texto": extracto(c),
+            "citado": n in citados,
+        }
+        d = puntuaciones.get(c.get("chunk_id"))
+        if d:
+            relativa = d["rrf"] / mejor
+            f.update(origen="busqueda", rrf=round(d["rrf"], 5), relevancia=round(relativa, 2),
+                     nivel=nivel_relevancia(relativa), rank_vector=d["rank_vector"],
+                     rank_bm25=d["rank_bm25"], por_codigo=d["por_codigo"])
+        else:
+            f["origen"] = "consulta_directa"
+        fuentes.append(f)
+    return fuentes
+
+
 def imagenes_de_la_respuesta(respuesta: str, fragmentos: list) -> list:
     """
     Las fotos de la wiki de los fragmentos que cita la respuesta ([n]), sin las que el
@@ -450,8 +502,7 @@ def imagenes_de_la_respuesta(respuesta: str, fragmentos: list) -> list:
     """
     if es_abstencion(respuesta):
         return []
-    citados = {int(n) for grupo in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", respuesta)
-               for n in re.split(r"\s*,\s*", grupo)}
+    citados = numeros_citados(respuesta)
     usados = [c for n, c in enumerate(fragmentos, start=1) if not citados or n in citados]
     urls = [url for c in usados for url in c.get("imagenes_chunk") or []]
     if not urls:
@@ -488,6 +539,7 @@ MAPPING_HISTORIAL = {
         "respuesta": {"type": "text", "analyzer": "spanish"},
         "modelo": {"type": "keyword"},
         "segundos": {"type": "float"},
+        "fuentes": {"type": "keyword"},
         "datos_json": {"type": "keyword", "index": False, "doc_values": False},
     },
 }
@@ -559,6 +611,7 @@ def guardar_turno(conversacion: str, pregunta: str, datos: dict) -> None:
         "tipo": "turno", "conversacion": conversacion, "fecha": ahora_iso(),
         "pregunta": pregunta, "respuesta": datos["respuesta"],
         "modelo": datos.get("modelo"), "segundos": datos.get("segundos"),
+        "fuentes": sorted({f["fuente"] for f in datos.get("fuentes", [])}),
         "datos_json": json.dumps(datos, ensure_ascii=False),
     })
 

@@ -1,0 +1,7 @@
+- module: prometheus
+  period: 30s
+  metricsets: ["collector"]
+  hosts: ["127.0.0.1:9835"]
+  metrics_path: /metrics
+  metrics_filters:
+    include: ["nvidia_smi_utilization_gpu_ratio", "nvidia_smi_memory_used_bytes", "nvidia_smi_memory_total_bytes", "nvidia_smi_temperature_gpu", "nvidia_smi_power_draw_watts"]
