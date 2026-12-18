@@ -420,17 +420,27 @@ def buscar_bm25(es: Elasticsearch, indice: str, pregunta: str, k: int = 10,
     return [h["_id"] for h in r["hits"]["hits"]]
 
 
-def fusion_rrf(listas: list, k: int = 10, constante: int = 60, pesos: list = None) -> list:
+def fusion_rrf(listas: list, k: int = 10, constante: int = 60, pesos: list = None,
+               detalle: bool = False) -> list:
     """
     Reciprocal Rank Fusion: puntuación = suma de peso / (constante + posición).
     Sin pesos, todas las listas cuentan igual.
+
+    Con detalle=True, en vez de los chunk_id devuelve, por cada uno, su puntuación RRF
+    y la posición que tenía en cada lista (None si no estaba): es lo que enseña el chat
+    para explicar por qué se ha recuperado cada fragmento.
     """
     pesos = pesos or [1.0] * len(listas)
     puntos = {}
     for lista, peso in zip(listas, pesos):
         for pos, cid in enumerate(lista, start=1):
             puntos[cid] = puntos.get(cid, 0.0) + peso / (constante + pos)
-    return sorted(puntos, key=puntos.get, reverse=True)[:k]
+    orden = sorted(puntos, key=puntos.get, reverse=True)[:k]
+    if not detalle:
+        return orden
+    posiciones = [{cid: pos for pos, cid in enumerate(lista, start=1)} for lista in listas]
+    return [{"id": cid, "rrf": puntos[cid],
+             "posiciones": [p.get(cid) for p in posiciones]} for cid in orden]
 
 
 CANDIDATOS_RRF = 50   # cuántos de cada lista entran en la fusión híbrida
@@ -465,12 +475,15 @@ def buscar_por_codigos(es: Elasticsearch, indice: str, pregunta: str, codigos: s
 
 
 def buscar_hibrido_codigos(es: Elasticsearch, indice: str, vector: list, pregunta: str,
-                           k: int = 10) -> list:
+                           k: int = 10, detalle: bool = False) -> list:
     """
     Como buscar_hibrido, pero si la pregunta lleva códigos de alarma (HMS o propios,
     como CUBA-W02) añade a la fusión los chunks que tienen ese código exacto, con más
     peso. Sirve para la wiki, donde cientos de chunks casi iguales solo se diferencian
     en el código y el embedding no los distingue. Sin códigos, es igual que el híbrido.
+
+    Con detalle=True devuelve, por cada chunk, la puntuación RRF y su posición en la
+    búsqueda semántica (rank_vector), en BM25 (rank_bm25) y si entró por código exacto.
     """
     filtro = filtro_fecha(pregunta)
     listas = [buscar_vector(es, indice, vector, CANDIDATOS_RRF, filtro),
@@ -480,7 +493,13 @@ def buscar_hibrido_codigos(es: Elasticsearch, indice: str, vector: list, pregunt
     if codigos:
         listas.append(buscar_por_codigos(es, indice, pregunta, codigos, CANDIDATOS_RRF, filtro))
         pesos.append(PESO_CODIGOS)
-    return fusion_rrf(listas, k, pesos=pesos)
+    fusion = fusion_rrf(listas, k, pesos=pesos, detalle=detalle)
+    if not detalle:
+        return fusion
+    return [{"id": d["id"], "rrf": d["rrf"],
+             "rank_vector": d["posiciones"][0], "rank_bm25": d["posiciones"][1],
+             "por_codigo": len(d["posiciones"]) > 2 and d["posiciones"][2] is not None}
+            for d in fusion]
 
 
 # ---------------------------------------------------------------------------
