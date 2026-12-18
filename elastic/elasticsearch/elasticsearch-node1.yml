@@ -1,0 +1,72 @@
+# ======================== Elasticsearch · first-node (G5) ========================
+# Primer nodo del clúster del reto DataMind. Original en elasticsearch.yml.orig
+#
+# ---------------------------------- Cluster -----------------------------------
+# Todos los nodos que se unan deben usar EXACTAMENTE este nombre 
+cluster.name: smartek
+#
+# ------------------------------------ Node ------------------------------------
+node.name: g5-es-node-1
+# Atributo para el reparto de réplicas por máquina/rack (RA2: tolerancia a fallos)
+node.attr.rack: r1
+# Roles: se dejan por defecto (master, data, ingest, ...) porque es el nodo inicial.
+# Cuando haya 3 nodos se puede especializar, p. ej.:
+#node.roles: [ master, data, ingest ]
+#
+# ----------------------------------- Paths ------------------------------------
+# Fuera del directorio de instalación para no perder datos al actualizar
+path.data: /home/g5/datos
+path.logs: /home/g5/logs
+# Repositorio de snapshots (copias de seguridad / integridad, RA3)
+path.repo: ["/home/g5/copias_seguridad"]
+#
+# ----------------------------------- Memory -----------------------------------
+# No hay swap en la máquina, así que no hace falta memory_lock.
+# Heap fijado en config/jvm.options.d/heap.options (2 GB)
+#
+# ---------------------------------- Network -----------------------------------
+# NO se configura aquí todavía: en el primer arranque Elasticsearch autoconfigura
+# la seguridad (TLS + usuario elastic) y añade al final de este fichero
+# http.host, cluster.initial_master_nodes y transport.host.
+#
+
+#----------------------- BEGIN SECURITY AUTO CONFIGURATION -----------------------
+#
+# The following settings, TLS certificates, and keys have been automatically      
+# generated to configure Elasticsearch security features on 01-12-2026 12:29:55
+#
+# --------------------------------------------------------------------------------
+
+# Enable security features
+xpack.security.enabled: true
+
+xpack.security.enrollment.enabled: true
+
+# Enable encryption for HTTP API client connections, such as Kibana, Logstash, and Agents
+xpack.security.http.ssl:
+  enabled: true
+  keystore.path: certs/http.p12
+
+# Enable encryption and mutual authentication between cluster nodes
+xpack.security.transport.ssl:
+  enabled: true
+  verification_mode: certificate
+  keystore.path: certs/transport.p12
+  truststore.path: certs/transport.p12
+# Create a new cluster with the current node only
+# Additional nodes can still join the cluster later
+# Ya bootstrapeado: no volver a usar (evita formar un clúster nuevo)
+#cluster.initial_master_nodes: ["g5-es-node-1"]
+
+# Allow HTTP API connections from anywhere
+# Connections are encrypted and require user authentication
+http.host: 0.0.0.0
+
+# Allow other nodes to join the cluster from anywhere
+# Connections are encrypted and mutually authenticated
+transport.host: 0.0.0.0
+
+# Nodos a los que contactar para descubrir el clúster (nodo 1, 2 y 3)
+discovery.seed_hosts: ["192.168.136.166:9300", "192.168.136.244:9300", "192.168.136.152:9300"]
+
+#----------------------- END SECURITY AUTO CONFIGURATION -------------------------

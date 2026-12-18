@@ -1,0 +1,84 @@
+# ======================== Elasticsearch · third-node (G5) ========================
+# Tercer nodo del clúster del reto DataMind. Original en elasticsearch.yml.orig
+# Se une al clúster ya formado por g5-es-node-1 y g5-es-node-2.
+#
+# ---------------------------------- Cluster -----------------------------------
+# Debe ser EXACTAMENTE el mismo nombre que en first-node y second-node
+cluster.name: smartek
+#
+# ------------------------------------ Node ------------------------------------
+node.name: g5-es-node-3
+# Atributo para el reparto de réplicas por máquina/rack (RA2: tolerancia a fallos)
+# Cada nodo en un rack distinto: node-1 -> r1, node-2 -> r2, node-3 -> r3
+node.attr.rack: r3
+# Roles: por defecto (master, data, ingest, ...). Con 3 nodos elegibles como
+# master el clúster tolera la caída de 1 nodo (quórum = 2 de 3).
+#node.roles: [ master, data, ingest ]
+#
+# ----------------------------------- Paths ------------------------------------
+# Fuera del directorio de instalación para no perder datos al actualizar
+path.data: /home/g5/datos
+path.logs: /home/g5/logs
+# Repositorio de snapshots (copias de seguridad / integridad, RA3).
+# OJO: para que un repositorio "fs" funcione en un clúster, esta ruta tiene que
+# ser la MISMA carpeta compartida (p. ej. NFS) en los 3 nodos.
+path.repo: ["/home/g5/copias_seguridad"]
+#
+# ----------------------------------- Memory -----------------------------------
+# No hay swap en la máquina, así que no hace falta memory_lock.
+# Heap fijado en config/jvm.options.d/heap.options (2 GB, la mitad de los 4 GB)
+#
+# ---------------------------------- Network -----------------------------------
+# NO se configura aquí: al arrancar con un enrollment token, Elasticsearch copia
+# los certificados TLS del clúster y añade al final de este fichero
+# http.host, transport.host y discovery.seed_hosts (IPs de node-1 y node-2).
+#
+# --------------------------------- Discovery ----------------------------------
+# Nodos del clúster:
+#   g5-es-node-1  192.168.136.166  (first-node)
+#   g5-es-node-2  192.168.136.244  (second-node)
+#   g5-es-node-3  192.168.136.152  (este nodo)
+# El enrollment token escribe solo la línea de discovery.seed_hosts al final del
+# fichero. Si se configurase a mano (sin token), sería:
+#discovery.seed_hosts: ["192.168.136.166:9300", "192.168.136.244:9300"]
+#
+# NO poner cluster.initial_master_nodes en este nodo: el clúster ya existe y
+# solo se usa en el primer arranque del primer nodo. Si se pone, puede formar
+# un clúster nuevo e independiente.
+#
+
+#----------------------- BEGIN SECURITY AUTO CONFIGURATION -----------------------
+#
+# The following settings, TLS certificates, and keys have been automatically      
+# generated to configure Elasticsearch security features on 01-12-2026 17:29:04
+#
+# --------------------------------------------------------------------------------
+
+# Enable security features
+xpack.security.enabled: true
+
+xpack.security.enrollment.enabled: true
+
+# Enable encryption for HTTP API client connections, such as Kibana, Logstash, and Agents
+xpack.security.http.ssl:
+  enabled: true
+  keystore.path: certs/http.p12
+
+# Enable encryption and mutual authentication between cluster nodes
+xpack.security.transport.ssl:
+  enabled: true
+  verification_mode: certificate
+  keystore.path: certs/transport.p12
+  truststore.path: certs/transport.p12
+# Discover existing nodes in the cluster
+discovery.seed_hosts: ["192.168.136.166:9300", "192.168.136.244:9300", "192.168.136.152:9300"]
+
+# Allow HTTP API connections from anywhere
+# Connections are encrypted and require user authentication
+http.host: 0.0.0.0
+
+# Allow other nodes to join the cluster from anywhere
+# Connections are encrypted and mutually authenticated
+transport.host: 0.0.0.0
+
+#----------------------- END SECURITY AUTO CONFIGURATION -------------------------

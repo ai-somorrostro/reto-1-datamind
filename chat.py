@@ -488,6 +488,7 @@ MAPPING_HISTORIAL = {
         "respuesta": {"type": "text", "analyzer": "spanish"},
         "modelo": {"type": "keyword"},
         "segundos": {"type": "float"},
+        "fuentes": {"type": "keyword"},
         "datos_json": {"type": "keyword", "index": False, "doc_values": False},
     },
 }
@@ -559,6 +560,7 @@ def guardar_turno(conversacion: str, pregunta: str, datos: dict) -> None:
         "tipo": "turno", "conversacion": conversacion, "fecha": ahora_iso(),
         "pregunta": pregunta, "respuesta": datos["respuesta"],
         "modelo": datos.get("modelo"), "segundos": datos.get("segundos"),
+        "fuentes": sorted({f["fuente"] for f in datos.get("fuentes", [])}),
         "datos_json": json.dumps(datos, ensure_ascii=False),
     })
 
