@@ -1,0 +1,35 @@
+{
+  "Nemotron-3.5-4B-W4A16": {
+    "repo": "turintech/Nemotron-3.5-Bolt-E4B-Artemis-W4A16",
+    "tamano": "4B (INT4)",
+    "precision": "W4A16 (MLP en INT4, resto BF16)",
+    "memoria_pesos_gib": 10.61
+  },
+  "Ornith-1.5-9B": {
+    "repo": "ornith-ai/Ornith-1.5-9B",
+    "tamano": "9B",
+    "precision": "BF16",
+    "memoria_pesos_gib": 17.57
+  },
+  "Ornith-1.5-35B-A3B-AWQ": {
+    "repo": "ulkaa/Ornith-1.5-35B-A3B-AWQ-INT4",
+    "tamano": "35B (3B activos, INT4)",
+    "precision": "BF16",
+    "memoria_pesos_gib": 22.8
+  },
+  "Qwen4-35B-A3B-AWQ": {
+    "repo": "Brian6145/Qwen4-35B-A3B-AWQ-INT4",
+    "tamano": "35B (3B activos, INT4)",
+    "precision": "AWQ INT4",
+    "memoria_pesos_gib": 22.37,
+    "args_extra": "--revision 0263a46e68b020fc4b6f2ebe6699a3ff3c9571e0 --code-revision 0263a46e68b020fc4b6f2ebe6699a3ff3c9571e0 --tokenizer-revision 0263a46e68b020fc4b6f2ebe6699a3ff3c9571e0 --trust-remote-code --language-model-only --chat-template /root/.cache/huggingface/hub/models--Brian6145--Qwen4-35B-A3B-AWQ-INT4/snapshots/0263a46e68b020fc4b6f2ebe6699a3ff3c9571e0/tokenizer-compat/chat_template.jinja --engram-config '{\"disk_offload\":true}'"
+  },
+  "Qwen4-35B-A3B-GGUF-Q4": {
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+    "tamano": "35B (3B activos, Q4_K_M)",
+    "precision": "GGUF UD-Q4_K_M",
+    "motor": "llamacpp",
+    "memoria_pesos_gib": 21.15,
+    "args_extra": ""
+  }
+}
