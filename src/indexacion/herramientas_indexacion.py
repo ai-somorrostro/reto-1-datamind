@@ -231,7 +231,7 @@ def _crear_indice(es: Elasticsearch, indice: str, dimension: int, recrear: bool)
             return
         es.indices.delete(index=indice)
     es.indices.create(index=indice, mappings=mapping(dimension),
-                      settings={"number_of_shards": 1, "number_of_replicas": 0})
+                      settings={"number_of_shards": 1, "number_of_replicas": 1})
 
 
 # ---------------------------------------------------------------------------
